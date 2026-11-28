@@ -27,7 +27,7 @@ for arch in "${archs[@]}"; do
   mkdir -p "$out/$arch"
   cp "$target/$triple/release/lazy_link_ffi.dll" "$out/$arch/"
   # The bindings are the same whichever architecture they were read from.
-  uniffi-bindgen-cs --library "$out/$arch/lazy_link_ffi.dll" --out-dir "$out/$arch"
+  (cd "$kit/rust" && uniffi-bindgen-cs --library "$out/$arch/lazy_link_ffi.dll" --out-dir "$out/$arch")
   cp "$kit/THIRD-PARTY-NOTICES.txt" "$out/$arch/RUST-THIRD-PARTY-NOTICES.txt"
   echo "built $out/$arch"
 done
