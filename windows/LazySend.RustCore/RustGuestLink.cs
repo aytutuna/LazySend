@@ -13,7 +13,6 @@ namespace LazySend.RustCore;
 /// </summary>
 public sealed class RustGuestLink : IGuestLink
 {
-    private static readonly TimeSpan FirstRetry = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan LastRetry = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan GalleryHold = TimeSpan.FromSeconds(12);
 
@@ -34,6 +33,9 @@ public sealed class RustGuestLink : IGuestLink
     private readonly CancellationTokenSource _stop = new();
     private bool _started;
     private bool _disposed;
+
+    /// <summary>How long a host that does not answer is left alone the first time; it doubles up to a minute.</summary>
+    internal TimeSpan FirstRetry { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <param name="history">What this computer received from hosts, kept apart from the host's own history.</param>
     /// <param name="known">Every text and link received so far, to notice one that arrives twice.</param>

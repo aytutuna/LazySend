@@ -37,13 +37,16 @@ public sealed class RustHostLink : IHostLink
     }
 
     /// <summary>Opens the host on the Rust state in <paramref name="paths"/>; <paramref name="guestHistory"/> holds what this computer received as a guest.</summary>
-    public static RustHostLink Open(SendPaths paths, ReceivedHistory guestHistory, string name)
+    public static RustHostLink Open(SendPaths paths, ReceivedHistory guestHistory, string name) =>
+        Open(paths, guestHistory, name, new WindowsPlatform());
+
+    internal static RustHostLink Open(SendPaths paths, ReceivedHistory guestHistory, string name, SendPlatform platform)
     {
         var link = new RustHostLink(paths, guestHistory, name);
         var settings = new SendHostSettings(paths.RustDirectory, link._settings.ReceiveRoot, name);
         try
         {
-            link._host = Task.Run(() => SendHost.Open(settings, link._identity, new WindowsPlatform(), new Events(link))).GetAwaiter().GetResult();
+            link._host = Task.Run(() => SendHost.Open(settings, link._identity, platform, new Events(link))).GetAwaiter().GetResult();
         }
         catch (SendFailure e)
         {

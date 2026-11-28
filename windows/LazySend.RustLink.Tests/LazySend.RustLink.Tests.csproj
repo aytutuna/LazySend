@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- Loads the Rust link core through its generated C# bindings. Not part of LazySend.sln: it needs the native library
+  <!-- Loads the Rust link core through its generated C# bindings and runs the adapters over it. Not part of LazySend.sln: it needs the native library
        and the bindings built first (scripts/rust_link_cs.sh), with RustLinkDir pointing at the folder that holds both. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -19,9 +19,9 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <!-- The bindings are compiled into LazySend.RustCore, which lets this project see them as internals. -->
   <ItemGroup>
-    <Compile Include="$(RustLinkDir)/lazy_link_ffi.cs" />
-    <None Include="$(RustLinkDir)/lazy_link_ffi.dll" CopyToOutputDirectory="PreserveNewest" Link="lazy_link_ffi.dll" />
+    <ProjectReference Include="..\LazySend.RustCore\LazySend.RustCore.csproj" />
   </ItemGroup>
 
 </Project>
