@@ -34,6 +34,8 @@
                       Checked="Start_Changed" Unchecked="Start_Changed" />
             <CheckBox x:Name="SendToBox" Style="{StaticResource ToggleSwitchStyle}" Margin="0,12,0,0" Content="Add Lazy Send to Explorer's Send to menu"
                       Checked="SendTo_Changed" Unchecked="SendTo_Changed" />
+            <CheckBox x:Name="RustBox" Visibility="Collapsed" Style="{StaticResource ToggleSwitchStyle}" Margin="0,12,0,0" Content="Run the phone link on the Rust core (after a restart)"
+                      Checked="Rust_Changed" Unchecked="Rust_Changed" />
         </StackPanel>
     </DockPanel>
 </Window>
