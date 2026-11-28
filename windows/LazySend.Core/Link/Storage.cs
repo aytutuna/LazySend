@@ -22,6 +22,12 @@ public sealed record SendPaths(string Settings, string State, string DefaultRece
     public string PendingFile => Path.Combine(State, "pending.json");
     public string OutboxFile => Path.Combine(State, "outbox.json");
     public string UsbFoldersFile => Path.Combine(State, "usb-folders.json");
+    /// <summary>What the Rust core keeps: devices.json, history.json, outbox.json, incoming and index.</summary>
+    public string RustDirectory => Path.Combine(State, "rust");
+    /// <summary>The texts and links this computer received as a guest while the Rust core ran, which keeps the host's history apart.</summary>
+    public string GuestHistoryFile => Path.Combine(State, "guest-history.json");
+    /// <summary>Which core ran last, "csharp" or "rust" (see <see cref="StateMigration"/>).</summary>
+    public string LinkModeFile => Path.Combine(State, "link-mode.txt");
 }
 
 public sealed class SendSettingsFile

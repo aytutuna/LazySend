@@ -8,12 +8,32 @@ namespace LazySend.App.Services;
 public sealed class AppSettingsFile
 {
     public bool CopyReceivedText { get; set; }
+    public bool UseRustLink { get; set; }
 }
 
 public sealed class AppSettings(SendPaths paths)
 {
+    /// <summary>Set to 1 or 0 to run the Rust link core or the C# one whatever the saved setting says (tests and CI).</summary>
+    public const string RustLinkVariable = "LAZYSEND_RUST_LINK";
+
     private readonly string _path = Path.Combine(paths.Settings, "app.json");
     private readonly AppSettingsFile _file = JsonFile.Load<AppSettingsFile>(Path.Combine(paths.Settings, "app.json"));
+
+    /// <summary>Whether the link runs on the Rust core. Off unless asked for; read at start, so a change takes effect on the next start.</summary>
+    public bool UseRustLink
+    {
+        get => Environment.GetEnvironmentVariable(RustLinkVariable) switch
+        {
+            "1" => true,
+            "0" => false,
+            _ => _file.UseRustLink,
+        };
+        set
+        {
+            _file.UseRustLink = value;
+            JsonFile.Save(_path, _file);
+        }
+    }
 
     public bool CopyReceivedText
     {

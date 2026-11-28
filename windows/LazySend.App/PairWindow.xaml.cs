@@ -26,7 +26,7 @@ public partial class PairWindow : Window
         model.Approver = AskAsync;
         model.AddressesChanged += OnAddressesChanged;
         model.StatusChanged += OnStatusChanged;
-        model.Service.Router.DevicePaired += OnPaired;
+        model.Host.DevicePaired += OnPaired;
         _tick.Tick += (_, _) => UpdateExpiry();
         Loaded += (_, _) =>
         {
@@ -46,21 +46,19 @@ public partial class PairWindow : Window
             ExpiryText.Text = _model.StartError ?? "Lazy Send is not listening for phones.";
             return;
         }
-        Render(_model.Service.OpenPairing());
+        Render(_model.Host.OpenPairing());
         UpdateExpiry();
     }
 
-    private void Render(PairingUri code)
+    private void Render(PairingOffer offer)
     {
-        string text = code.Format();
+        var code = offer.Code;
+        string text = offer.Text;
         PairingTextBox.Text = text;
-        CheckCodeBox.Text = FormatCheckCode(SpkiFingerprint.CheckCode(code.FingerprintBytes ?? []));
-        if (_model.Service.Pairing is { } session)
-        {
-            ShortCodeBox.Text = session.ShortCodeText;
-            // What a computer that typed the code works out for itself; it must match before the code is sent.
-            MatchBox.Text = FormatCheckCode(SpkiFingerprint.MatchCode(code.FingerprintBytes ?? [], session.ShortCode));
-        }
+        CheckCodeBox.Text = FormatCheckCode(offer.CheckCode);
+        ShortCodeBox.Text = offer.ShortCodeText;
+        // What a computer that typed the code works out for itself; it must match before the code is sent.
+        MatchBox.Text = FormatCheckCode(offer.MatchCode);
         AddressesBox.Text = code.Addresses.Count == 0 ? "No network address found" : string.Join("  ", code.Addresses);
         QrImage.Source = ZXingQrEncoder.Encode(text) is { } modules ? Draw(modules) : null;
     }
@@ -100,22 +98,22 @@ public partial class PairWindow : Window
             NewCodeButton.Visibility = Visibility.Visible;
             return;
         }
-        var session = _model.Service.Pairing;
-        if (session is null)
+        var offer = _model.Host.CurrentPairing();
+        if (offer is null)
         {
-            ExpiryText.Text = _model.Router.AwaitingApproval > 0 ? "A phone is waiting for your answer." : "This code has expired or was used.";
+            ExpiryText.Text = _model.Host.AwaitingApproval > 0 ? "A phone is waiting for your answer." : "This code has expired or was used.";
             NewCodeButton.Content = "New code";
-            NewCodeButton.Visibility = _model.Router.AwaitingApproval > 0 ? Visibility.Collapsed : Visibility.Visible;
+            NewCodeButton.Visibility = _model.Host.AwaitingApproval > 0 ? Visibility.Collapsed : Visibility.Visible;
             return;
         }
-        var left = session.Remaining(DateTimeOffset.UtcNow);
+        var left = offer.Remaining(DateTimeOffset.UtcNow);
         ExpiryText.Text = $"Scan within {(int)left.TotalMinutes}:{left.Seconds:D2}";
         NewCodeButton.Visibility = Visibility.Collapsed;
     }
 
     private void OnAddressesChanged(object? sender, EventArgs e)
     {
-        if (_model.Service.PairingCode() is { } code) Render(code);
+        if (_model.Host.CurrentPairing() is { } offer) Render(offer);
     }
 
     private void OnStatusChanged(object? sender, EventArgs e) => UpdateConnection();
@@ -206,7 +204,7 @@ public partial class PairWindow : Window
         _model.Approver = null;
         _model.AddressesChanged -= OnAddressesChanged;
         _model.StatusChanged -= OnStatusChanged;
-        _model.Service.Router.DevicePaired -= OnPaired;
-        _model.Service.ClosePairing();
+        _model.Host.DevicePaired -= OnPaired;
+        _model.Host.ClosePairing();
     }
 }

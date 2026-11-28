@@ -37,7 +37,7 @@ public sealed record ImportProgress(int Done, int Total, long Bytes, long TotalB
 
 public sealed record ImportResult(ImportOutcome Outcome, int Imported, int Skipped, int Unreadable, long Bytes, string Folder, string? Message = null);
 
-public sealed class PhoneImporter(GalleryIndex index, Func<string> receiveRoot)
+public sealed class PhoneImporter(IReceivedIndex index, Func<string> receiveRoot)
 {
     private const int ChunkBytes = 1 << 20;
     private static readonly TimeSpan ProgressEvery = TimeSpan.FromMilliseconds(250);

@@ -1,11 +1,18 @@
 namespace LazySend.Core;
 
+/// <summary>The source ids received from each phone: what a gallery sync or a cable import asks before taking a file again.</summary>
+public interface IReceivedIndex
+{
+    bool Contains(string deviceId, string sourceId);
+    void Add(string deviceId, string sourceId);
+}
+
 /// <summary>
 /// The source ids (a phone's own asset ids) already received from each phone, so a gallery sync
 /// sends only what is new. One text file per phone, an id on each line, appended to as files arrive
 /// and read whole once per run; tens of thousands of ids stay in a hash set. Safe to use from any thread.
 /// </summary>
-public sealed class GalleryIndex(string directory)
+public sealed class GalleryIndex(string directory) : IReceivedIndex
 {
     private readonly object _gate = new();
     private readonly Dictionary<string, HashSet<string>> _byDevice = [];

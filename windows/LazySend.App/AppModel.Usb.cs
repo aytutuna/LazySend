@@ -61,8 +61,8 @@ public sealed partial class AppModel
 
     private void StartUsb()
     {
-        _importer = new PhoneImporter(Service.Gallery, ReceiveRoot);
-        _folders = new UsbFolders(Paths.UsbFoldersFile, () => Service.Devices.Devices);
+        _importer = new PhoneImporter(Host.Gallery, ReceiveRoot);
+        _folders = new UsbFolders(Paths.UsbFoldersFile, () => Host.Devices);
         _ = Task.Run(WatchUsb);
     }
 
@@ -106,7 +106,7 @@ public sealed partial class AppModel
 #if DEBUG
         if (Environment.GetEnvironmentVariable("LAZYSEND_USB_ROOT") is { Length: > 0 } root) return root;
 #endif
-        return Service.Settings.ReceiveRoot;
+        return Host.ReceiveRoot;
     }
 
     private List<UsbPhoneInfo> ScanUsb()

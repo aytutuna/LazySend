@@ -67,9 +67,9 @@ public sealed partial class AppModel
 
     private void StartTimeline()
     {
-        Service.Router.TextReceived += (_, item) => _ui.BeginInvoke(() => AddReceivedText(item));
-        Service.Inbox.FileReceived += (_, file) => _ui.BeginInvoke(() => AddReceivedFile(file));
-        Service.Outbox.Changed += (_, _) =>
+        Host.TextReceived += (_, item) => _ui.BeginInvoke(() => AddReceivedText(item));
+        Host.FileReceived += (_, file) => _ui.BeginInvoke(() => AddReceivedFile(file));
+        Host.OutboxChanged += (_, _) =>
         {
             if (Interlocked.Exchange(ref _refreshQueued, 1) != 0) return;
             _ui.BeginInvoke(() =>
@@ -78,15 +78,15 @@ public sealed partial class AppModel
                 RefreshSent();
             });
         };
-        Service.Devices.Changed += (_, _) => _ui.BeginInvoke(RefreshPhones);
+        Host.DevicesChanged += (_, _) => _ui.BeginInvoke(RefreshPhones);
         RefreshPhones();
-        foreach (var item in Service.History.Items.Reverse()) AddReceivedText(item, arrived: false);
-        foreach (var phone in Service.Devices.Devices)
+        foreach (var item in Host.History.Reverse()) AddReceivedText(item, arrived: false);
+        foreach (var phone in Host.Devices)
         {
-            foreach (var waiting in Service.Outbox.Pending(phone.Id)) AddWaiting(waiting, phone.Name);
+            foreach (var waiting in Host.Pending(phone.Id)) AddWaiting(waiting, phone.Name);
         }
         ClipboardFiles.Cleanup(System.IO.Path.Combine(Paths.State, "clipboard"),
-                               Service.Devices.Devices.SelectMany(d => Service.Outbox.Pending(d.Id)).Select(i => i.Path).OfType<string>().Concat(Guest.WaitingPaths));
+                               Host.Devices.SelectMany(d => Host.Pending(d.Id)).Select(i => i.Path).OfType<string>().Concat(Guest.WaitingPaths));
         _tick = new DispatcherTimer(DispatcherPriority.Background, _ui) { Interval = TimeSpan.FromSeconds(2) };
         _tick.Tick += (_, _) =>
         {
@@ -105,8 +105,8 @@ public sealed partial class AppModel
 
     private void RefreshPhones()
     {
-        var devices = Service.Devices.Devices;
-        var hosts = Guest.Hosts.Hosts;
+        var devices = Host.Devices;
+        var hosts = Guest.Hosts;
         for (int i = Phones.Count - 1; i >= 0; i--)
         {
             if (devices.All(d => d.Id != Phones[i].Id) && hosts.All(h => h.Id != Phones[i].Id)) Phones.RemoveAt(i);
@@ -125,7 +125,7 @@ public sealed partial class AppModel
 
     private void UpdateLastSeen()
     {
-        var devices = Service.Devices.Devices;
+        var devices = Host.Devices;
         foreach (var row in Phones)
         {
             if (row.IsComputer)
@@ -144,7 +144,7 @@ public sealed partial class AppModel
     public void RemovePhone(PhoneRow phone)
     {
         if (phone.IsComputer) _ = Guest.ForgetAsync(phone.Id);
-        Service.Devices.Remove(phone.Id);
+        Host.RemoveDevice(phone.Id);
     }
 
     private void AddReceivedText(ReceivedItem item, bool arrived = true)
@@ -236,7 +236,7 @@ public sealed partial class AppModel
         var now = DateTimeOffset.UtcNow;
         foreach (var row in _galleries.Values.Where(r => r.Active && now - r.LastArrival > GalleryIdle))
         {
-            if (Service.Inbox.InProgress.Any(f => f.DeviceId == row.DeviceId && f.SourceId is not null) || Guest.Receiver.IsReceivingGallery(row.DeviceId)) continue;
+            if (Host.IsReceivingGallery(row.DeviceId) || Guest.IsReceivingGallery(row.DeviceId)) continue;
             row.Active = false;
             DescribeGallery(row);
         }
@@ -262,8 +262,8 @@ public sealed partial class AppModel
         }
         try
         {
-            if (LinkDetector.IsLink(trimmed)) AddSent(Service.Outbox.QueueLink(phone.Id, trimmed, clip), phone);
-            else AddSent(Service.Outbox.QueueText(phone.Id, text.TrimEnd(), clip), phone);
+            if (LinkDetector.IsLink(trimmed)) AddSent(Host.QueueLink(phone.Id, trimmed, clip), phone);
+            else AddSent(Host.QueueText(phone.Id, text.TrimEnd(), clip), phone);
             return true;
         }
         catch (ArgumentException)
@@ -290,7 +290,7 @@ public sealed partial class AppModel
             else files.Add(path);
         }
         // One save for the whole drop, however many files it holds.
-        var queued = files.Count == 0 ? [] : Service.Outbox.QueueFiles(phone.Id, files, clip);
+        var queued = files.Count == 0 ? [] : Host.QueueFiles(phone.Id, files, clip);
         foreach (var item in queued) AddSent(item, phone);
         if (queued.Count < files.Count) problem = $"Too many items are waiting for {phone.Name}. Wait until it picks some up.";
         if (problem is not null) Notice?.Invoke(this, problem);
@@ -342,10 +342,10 @@ public sealed partial class AppModel
     /// <summary>Waiting items that left the outbox were picked up by the phone, or withdrawn here.</summary>
     private void RefreshSent()
     {
-        var paired = Service.Devices.Devices.Select(d => d.Id).ToHashSet();
+        var paired = Host.Devices.Select(d => d.Id).ToHashSet();
         foreach (var row in Timeline.Where(r => r.Sent && r.CanCancel).ToList())
         {
-            if (row.OutboxId is null || Service.Outbox.Find(row.DeviceId, row.OutboxId) is not null) continue;
+            if (row.OutboxId is null || Host.FindPending(row.DeviceId, row.OutboxId) is not null) continue;
             row.CanCancel = false;
             DescribeSent(row, SentStatus(row, paired.Contains(row.DeviceId)));
         }
@@ -382,7 +382,7 @@ public sealed partial class AppModel
         }
         if (!row.CanCancel || row.OutboxId is null) return;
         row.Cancelling = true;
-        if (!Service.Outbox.Acknowledge(row.DeviceId, row.OutboxId)) RefreshSent();
+        if (!Host.Withdraw(row.DeviceId, row.OutboxId)) RefreshSent();
     }
 
     private static void CopyToClipboard(string? text)
