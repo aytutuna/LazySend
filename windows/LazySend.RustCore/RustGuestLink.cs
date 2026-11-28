@@ -202,7 +202,7 @@ public sealed class RustGuestLink : IGuestLink
     {
         try
         {
-            await LazyLinkFfiMethods.SendForget(record, _guestId).ConfigureAwait(false);
+            await Task.Run(() => LazyLinkFfiMethods.SendForget(record, _guestId)).ConfigureAwait(false);
         }
         catch (SendFailure e)
         {
@@ -312,7 +312,7 @@ public sealed class RustGuestLink : IGuestLink
         {
             try
             {
-                Remember(hostId, await session.Host().ConfigureAwait(false));
+                Remember(hostId, await Task.Run(() => session.Host()).ConfigureAwait(false));
             }
             catch (SendFailure)
             {
@@ -460,13 +460,13 @@ public sealed class RustGuestLink : IGuestLink
         using var registration = cancellation.Register(() => cancelled.TrySetResult());
         if (await Task.WhenAny(call, cancelled.Task).ConfigureAwait(false) != call)
         {
-            // The long ask is left to end by itself; what it takes after this is ignored.
-            sink.Close();
+            // Cut where it stands: an item not yet acknowledged stays queued on the host, and every one taken before has been heard.
+            collector.Cancel();
             _ = call.ContinueWith(late => late.Exception, TaskContinuationOptions.OnlyOnFaulted);
             throw new OperationCanceledException(cancellation);
         }
         bool more = await call.ConfigureAwait(false);
-        Remember(sink.HostId, await collector.Host().ConfigureAwait(false));
+        Remember(sink.HostId, await Task.Run(() => collector.Host()).ConfigureAwait(false));
         return more;
     }
 
@@ -527,15 +527,11 @@ public sealed class RustGuestLink : IGuestLink
     /// <summary>Hears each item as the core takes it, and turns it into what the app listens for.</summary>
     private sealed class Sink(RustGuestLink link, string hostId) : SendCollectSink
     {
-        private volatile bool _closed;
-
         public string HostId => hostId;
-
-        public void Close() => _closed = true;
 
         public void Item(SendCollectedItem item)
         {
-            if (_closed || link._hosts.Find(hostId) is not { } host) return;
+            if (link._hosts.Find(hostId) is not { } host) return;
             switch (item.Kind)
             {
                 case ItemKind.Text or ItemKind.Link:
@@ -557,7 +553,7 @@ public sealed class RustGuestLink : IGuestLink
 
         public void Failed(string id, string reason)
         {
-            if (!_closed) link.Failed?.Invoke(link, $"An item from {link._hosts.Find(hostId)?.Name ?? "a computer"} could not be received: {reason}");
+            link.Failed?.Invoke(link, $"An item from {link._hosts.Find(hostId)?.Name ?? "a computer"} could not be received: {reason}");
         }
     }
 
