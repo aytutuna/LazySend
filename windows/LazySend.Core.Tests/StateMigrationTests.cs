@@ -149,6 +149,24 @@ public sealed class StateMigrationTests : IDisposable
     }
 
     [Fact]
+    public void ARunBackThatStoppedBeforeTheModeWasWrittenStillHasTheGuestTexts()
+    {
+        WriteCSharpState();
+        StateMigration.ToRust(_paths);
+        new ReceivedHistory(_paths.GuestHistoryFile).Add(new PairedDevice { Id = Protocol.NewId(), Name = "Laptop" }, ItemKind.Text, "as a guest", null, Stamp.AddHours(6));
+        // The mode cannot be written: the run stops there.
+        Directory.CreateDirectory(_paths.LinkModeFile + ".tmp");
+        Assert.ThrowsAny<Exception>(() => StateMigration.ToCSharp(_paths));
+        Assert.True(File.Exists(_paths.GuestHistoryFile));
+        Directory.Delete(_paths.LinkModeFile + ".tmp");
+
+        StateMigration.ToCSharp(_paths);
+
+        Assert.Contains(new ReceivedHistory(_paths.HistoryFile).Items, i => i.Text == "as a guest");
+        Assert.False(File.Exists(_paths.GuestHistoryFile));
+    }
+
+    [Fact]
     public void GoingBackWhenTheRustCoreNeverRanDoesNothing()
     {
         WriteCSharpState();
