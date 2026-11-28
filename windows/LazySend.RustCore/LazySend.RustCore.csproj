@@ -16,6 +16,7 @@
     <ProjectReference Include="..\LazySend.Core\LazySend.Core.csproj" />
     <Compile Include="$(RustLinkDir)/lazy_link_ffi.cs" Link="Generated/lazy_link_ffi.cs" />
     <None Include="$(RustLinkDir)/lazy_link_ffi.dll" CopyToOutputDirectory="PreserveNewest" Link="lazy_link_ffi.dll" />
+    <None Include="$(RustLinkDir)/RUST-THIRD-PARTY-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" Link="RUST-THIRD-PARTY-NOTICES.txt" Condition="Exists('$(RustLinkDir)/RUST-THIRD-PARTY-NOTICES.txt')" />
   </ItemGroup>
 
   <ItemGroup>
