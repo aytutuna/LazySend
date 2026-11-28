@@ -27,22 +27,22 @@ public sealed class RustHostLink : IHostLink
     private Timer? _watch;
     private bool _disposed;
 
-    private RustHostLink(SendPaths paths, ReceivedHistory guestHistory, string name)
+    private RustHostLink(SendPaths paths, ReceivedHistory guestHistory, string name, X509Certificate2 certificate)
     {
         _settings = new SendSettings(paths);
         _guestHistory = guestHistory;
-        _identity = RustIdentity.Load(paths, name);
+        _identity = RustIdentity.From(certificate);
         DesktopName = name;
         Gallery = new IndexOf(this);
     }
 
     /// <summary>Opens the host on the Rust state in <paramref name="paths"/>; <paramref name="guestHistory"/> holds what this computer received as a guest.</summary>
-    public static RustHostLink Open(SendPaths paths, ReceivedHistory guestHistory, string name) =>
-        Open(paths, guestHistory, name, new WindowsPlatform());
+    public static RustHostLink Open(SendPaths paths, ReceivedHistory guestHistory, string name, X509Certificate2 certificate) =>
+        Open(paths, guestHistory, name, certificate, new WindowsPlatform());
 
-    internal static RustHostLink Open(SendPaths paths, ReceivedHistory guestHistory, string name, SendPlatform platform)
+    internal static RustHostLink Open(SendPaths paths, ReceivedHistory guestHistory, string name, X509Certificate2 certificate, SendPlatform platform)
     {
-        var link = new RustHostLink(paths, guestHistory, name);
+        var link = new RustHostLink(paths, guestHistory, name, certificate);
         var settings = new SendHostSettings(paths.RustDirectory, link._settings.ReceiveRoot, name);
         try
         {
@@ -236,18 +236,19 @@ public sealed class RustHostLink : IHostLink
         public void Add(string deviceId, string sourceId) => link._host.GalleryAdd(deviceId, sourceId);
     }
 
-    public async ValueTask DisposeAsync()
+    // The binding's own awaits come back to the context they started on; one that is blocked on this call would never get them.
+    public ValueTask DisposeAsync() => new(Task.Run(async () =>
     {
         _disposed = true;
-        if (_watch is { } watch) await watch.DisposeAsync();
+        if (_watch is { } watch) await watch.DisposeAsync().ConfigureAwait(false);
         lock (_gate)
         {
             foreach (var approval in _approvals.Values) approval.Cancel();
         }
-        await _host.Stop();
+        await _host.Stop().ConfigureAwait(false);
         _host.Dispose();
         _identity.Dispose();
-    }
+    }));
 
     /// <summary>What the core tells the app. These run on the core's own threads.</summary>
     private sealed class Events(RustHostLink link) : SendHostEvents
@@ -270,20 +271,16 @@ public sealed class RustHostLink : IHostLink
                 {
                     if (link._approvals.TryGetValue(guestId, out var current) && ReferenceEquals(current, cancellation)) link._approvals.Remove(guestId);
                 }
+                cancellation.Dispose();
             }
         }
 
         // The question is over, answered or not: the dialog that asked it closes.
         public void ApprovalSettled(string guestId)
         {
-            CancellationTokenSource? cancellation;
-            lock (link._gate) link._approvals.TryGetValue(guestId, out cancellation);
-            try
+            lock (link._gate)
             {
-                cancellation?.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
+                if (link._approvals.TryGetValue(guestId, out var cancellation)) cancellation.Cancel();
             }
         }
 
@@ -301,7 +298,7 @@ public sealed class RustHostLink : IHostLink
 
         public void TextReceived(SendReceivedText item) =>
             link.TextReceived?.Invoke(link, new ReceivedItem(item.Id, item.DeviceId, item.DeviceName, item.Kind, item.Text, item.Url,
-                                                              DateTimeOffset.UtcNow, null, item.Clip ? true : null));
+                                                              DateTimeOffset.FromUnixTimeMilliseconds(item.ReceivedMs), null, item.Clip ? true : null));
 
         public void FileReceived(SendReceivedFile file) =>
             link.FileReceived?.Invoke(link, new ReceivedFile(file.DeviceId, file.DeviceName, file.Path, (long)file.Size, file.SourceId, file.Clip));

@@ -1,6 +1,6 @@
 using System.Net;
 using System.Security.Cryptography;
-using System.Text.Json;
+using System.Security.Cryptography.X509Certificates;
 using LazySend.Core;
 using uniffi.lazy_link_ffi;
 using LinkException = LazySend.Core.LinkException;
@@ -92,43 +92,39 @@ internal static class Failures
 }
 
 /// <summary>
-/// The Rust host's key and certificate. The C# link's key lives in the Windows certificate store as a key that cannot be
-/// exported, which the Rust core cannot use, so it has a key of its own: made on first use and kept protected for this user.
+/// The host's identity is the certificate the C# link uses, signed for by its own key: that key is kept by Windows and cannot be
+/// exported, so the Rust core asks this signer for every handshake signature. Both cores then have one fingerprint, and phones
+/// that pinned it keep trusting the computer whichever core runs.
 /// </summary>
-internal static class RustIdentity
+internal sealed class CertificateSigner(ECDsa key) : SendSigner
 {
-    private sealed class IdentityFile
+    public byte[] Sign(byte[] message)
     {
-        public string Certificate { get; set; } = "";
-        public string ProtectedKey { get; set; } = "";
-    }
-
-    public static SendIdentity Load(SendPaths paths, string name)
-    {
-        string path = Path.Combine(paths.State, "rust-identity.json");
         try
         {
-            var file = JsonSerializer.Deserialize<IdentityFile>(File.ReadAllBytes(path));
-            if (file is { Certificate.Length: > 0, ProtectedKey.Length: > 0 })
-            {
-                byte[] key = ProtectedData.Unprotect(Convert.FromBase64String(file.ProtectedKey), null, DataProtectionScope.CurrentUser);
-                return SendIdentity.FromDer(Convert.FromBase64String(file.Certificate), key);
-            }
+            return key.SignData(message, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
         }
-        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException or JsonException or FormatException or CryptographicException or SendFailure)
+        catch (CryptographicException e)
         {
-            // None yet, or one that cannot be read on this account: a new one is made, and phones pair with it again.
+            throw new SendFailure.Invalid(e.Message);
         }
-        var identity = SendIdentity.Generate(name);
-        Directory.CreateDirectory(paths.State);
-        var stored = new IdentityFile
+    }
+}
+
+internal static class RustIdentity
+{
+    /// <summary>The identity of <paramref name="certificate"/>. Throws <see cref="IOException"/> when its key cannot be used: a new key would unpair every phone, so none is made.</summary>
+    public static SendIdentity From(X509Certificate2 certificate)
+    {
+        try
         {
-            Certificate = Convert.ToBase64String(identity.CertificateDer()),
-            ProtectedKey = Convert.ToBase64String(ProtectedData.Protect(identity.KeyPkcs8Der(), null, DataProtectionScope.CurrentUser)),
-        };
-        string temp = path + ".tmp";
-        File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(stored));
-        File.Move(temp, path, overwrite: true);
-        return identity;
+            var key = certificate.GetECDsaPrivateKey() ?? throw new IOException("The phone link certificate has no ECDSA key this account can use.");
+            if (key.KeySize != 256) throw new IOException("The phone link key is not a P-256 key.");
+            return SendIdentity.FromSigner(certificate.RawData, new CertificateSigner(key));
+        }
+        catch (Exception e) when (e is CryptographicException or SendFailure)
+        {
+            throw new IOException($"The phone link key could not be opened: {e.Message}", e);
+        }
     }
 }

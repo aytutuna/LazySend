@@ -19,15 +19,22 @@ public sealed class AppSettings(SendPaths paths)
     private readonly string _path = Path.Combine(paths.Settings, "app.json");
     private readonly AppSettingsFile _file = JsonFile.Load<AppSettingsFile>(Path.Combine(paths.Settings, "app.json"));
 
-    /// <summary>Whether the link runs on the Rust core. Off unless asked for; read at start, so a change takes effect on the next start.</summary>
+    /// <summary>
+    /// Whether the link runs on the Rust core. Only a debug build can ask for it; an installed build always runs the C# core
+    /// until the Rust one becomes the default. Read at start, so a change takes effect on the next start.
+    /// </summary>
     public bool UseRustLink
     {
+#if DEBUG
         get => Environment.GetEnvironmentVariable(RustLinkVariable) switch
         {
             "1" => true,
             "0" => false,
             _ => _file.UseRustLink,
         };
+#else
+        get => false;
+#endif
         set
         {
             _file.UseRustLink = value;

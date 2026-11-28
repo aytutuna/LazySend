@@ -22,13 +22,44 @@ internal static class LinkFactory
 #if RUST_LINK
         if (rust)
         {
-            StateMigration.ToRust(paths);
-            return LazySend.RustCore.RustLinks.Create(paths, hosts, pending, appVersion);
+            try
+            {
+                StateMigration.ToRust(paths);
+                return LazySend.RustCore.RustLinks.Create(paths, certificate, hosts, pending, appVersion);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException
+                                          or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException
+                                          or DllNotFoundException or BadImageFormatException)
+            {
+                Log(paths, "The Rust phone link could not start, so the C# one is used", e);
+            }
         }
 #endif
-        StateMigration.ToCSharp(paths);
+        try
+        {
+            StateMigration.ToCSharp(paths);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException or System.Text.Json.JsonException)
+        {
+            // The files stay as they were and are tried again at the next start.
+            Log(paths, "The state of the Rust phone link could not be moved back", e);
+        }
         var service = new LinkService(paths, certificate, new LinkServerOptions { AllowPeer = LocalNetworks.IsAllowedPeer });
         var guest = new GuestService(hosts, service.History, service.Settings, pending, service.Devices.DesktopId, Environment.MachineName, appVersion);
         return (new CsHostLink(service), new CsGuestLink(guest));
+    }
+
+    internal static void Log(SendPaths paths, string what, Exception error)
+    {
+        System.Diagnostics.Trace.TraceWarning($"{what}: {error.Message}");
+        try
+        {
+            Directory.CreateDirectory(paths.State);
+            File.AppendAllText(Path.Combine(paths.State, "errors.txt"), $"{DateTime.Now:g}\n{what}\n{error}\n\n");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Nowhere to write it; the trace has it.
+        }
     }
 }

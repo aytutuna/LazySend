@@ -79,6 +79,125 @@ public sealed class LinkFactoryTests : IDisposable
     }
 
     [Fact]
+    public async Task APhonePairedOnTheCSharpCoreStillConnectsAfterTheSwitchToRustAndBack()
+    {
+        if (!LinkFactory.RustBuiltIn) return;
+        var certificate = SelfSignedCertificate.Create("test");
+        var pc = Paths("pc");
+        var (host, hostGuest) = LinkFactory.Create(pc, certificate, rust: false, "1.0");
+        var (other, guest) = LinkFactory.Create(Paths("phone"), certificate, rust: false, "1.0");
+        try
+        {
+            host.ApprovePairing = (_, _, _) => Task.FromResult(true);
+            host.Start(0);
+            var offer = host.OpenPairing(["127.0.0.1"]);
+            guest.Start();
+            var kept = await guest.PairWithLinkAsync(PairingUri.Parse(offer.Text), _ => { }, CancellationToken.None);
+            await guest.SendTextAsync(kept.Id, "on csharp", CancellationToken.None);
+            hostGuest.Dispose();
+            await host.DisposeAsync();
+
+            // The same certificate, so the fingerprint the phone pinned is the one the Rust host presents.
+            var (rust, rustGuest) = LinkFactory.Create(pc, certificate, rust: true, "1.0");
+            rust.Start(kept.Port);
+            Assert.Equal(kept.Fingerprint, SpkiFingerprint.Text(rust.OpenPairing(["127.0.0.1"]).Code.FingerprintBytes!));
+            await guest.SendTextAsync(kept.Id, "on rust", CancellationToken.None);
+            Assert.Equal(["on csharp", "on rust"], rust.History.Select(i => i.Text).Reverse());
+            rustGuest.Dispose();
+            await rust.DisposeAsync();
+
+            var (back, backGuest) = LinkFactory.Create(pc, certificate, rust: false, "1.0");
+            back.Start(kept.Port);
+            await guest.SendTextAsync(kept.Id, "on csharp again", CancellationToken.None);
+            Assert.Equal(3, back.History.Count);
+            backGuest.Dispose();
+            await back.DisposeAsync();
+        }
+        finally
+        {
+            guest.Dispose();
+            await other.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task APhonePairedOnTheRustCoreStillConnectsOnTheCSharpCore()
+    {
+        if (!LinkFactory.RustBuiltIn) return;
+        var certificate = SelfSignedCertificate.Create("test");
+        var pc = Paths("pc");
+        var (rust, rustGuest) = LinkFactory.Create(pc, certificate, rust: true, "1.0");
+        var (other, guest) = LinkFactory.Create(Paths("phone"), certificate, rust: false, "1.0");
+        try
+        {
+            rust.ApprovePairing = (_, _, _) => Task.FromResult(true);
+            rust.Start(0);
+            var offer = rust.OpenPairing(["127.0.0.1"]);
+            guest.Start();
+            var kept = await guest.PairWithLinkAsync(PairingUri.Parse(offer.Text), _ => { }, CancellationToken.None);
+            rustGuest.Dispose();
+            await rust.DisposeAsync();
+
+            var (back, backGuest) = LinkFactory.Create(pc, certificate, rust: false, "1.0");
+            back.Start(kept.Port);
+            await guest.SendTextAsync(kept.Id, "after the way back", CancellationToken.None);
+            Assert.Equal(other.DesktopId, Assert.Single(back.Devices).Id);
+            Assert.Equal("after the way back", Assert.Single(back.History).Text);
+            backGuest.Dispose();
+            await back.DisposeAsync();
+        }
+        finally
+        {
+            guest.Dispose();
+            await other.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task TheRustHostIsClosedFromAThreadWhoseContextIsNeverPumped()
+    {
+        if (!LinkFactory.RustBuiltIn) return;
+        var (host, guest) = LinkFactory.Create(Paths("pc"), SelfSignedCertificate.Create("test"), rust: true, "1.0");
+        host.Start(0);
+        guest.Dispose();
+        bool done = false;
+        var thread = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new NeverPumped());
+            done = host.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(10));
+        });
+        thread.Start();
+        thread.Join();
+        await Task.CompletedTask;
+        Assert.True(done);
+    }
+
+    private sealed class NeverPumped : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+        }
+    }
+
+    [Fact]
+    public async Task ARustCoreThatCannotStartFallsBackToTheCSharpOne()
+    {
+        if (!LinkFactory.RustBuiltIn) return;
+        var paths = Paths("pc");
+        // The Rust core cannot make its folder: something else is where it goes.
+        Directory.CreateDirectory(paths.State);
+        File.WriteAllText(paths.RustDirectory, "in the way");
+
+        var (host, guest) = LinkFactory.Create(paths, SelfSignedCertificate.Create("test"), rust: true, "1.0");
+
+        Assert.IsType<CsHostLink>(host);
+        Assert.Contains("could not start", File.ReadAllText(Path.Combine(paths.State, "errors.txt")));
+        guest.Dispose();
+        await host.DisposeAsync();
+    }
+
+#if DEBUG
+    [Fact]
     public void TheRustCoreIsOffUnlessTheSettingOrTheVariableSaysOtherwise()
     {
         var settings = new AppSettings(Paths("settings"));
@@ -100,4 +219,5 @@ public sealed class LinkFactoryTests : IDisposable
             Environment.SetEnvironmentVariable(AppSettings.RustLinkVariable, before);
         }
     }
+#endif
 }

@@ -77,7 +77,7 @@ internal sealed class Rig : IAsyncDisposable
         }
         else
         {
-            Host = RustHostLink.Open(HostPaths, new ReceivedHistory(HostPaths.GuestHistoryFile), "Test PC", new Platform(this));
+            Host = RustHostLink.Open(HostPaths, new ReceivedHistory(HostPaths.GuestHistoryFile), "Test PC", Certificate.Value, new Platform(this));
         }
         Host.TextReceived += (_, item) => HostTexts.Enqueue(item);
         Host.FileReceived += (_, file) => HostFiles.Enqueue(file);
@@ -331,6 +331,8 @@ public class LinkContractTests
         Assert.True(file.Clip);
         Assert.Equal(new FileInfo(source).Length, file.Size);
         Assert.Equal(["plain words", null], rig.Host.History.Select(i => i.Text).Reverse());
+        // The event carries the time the history keeps.
+        Assert.Equal(rig.Host.History.Last().Received, texts[0].Received);
     }
 
     [Theory]
@@ -472,6 +474,27 @@ public class LinkContractTests
         Assert.Equal(Rig.Sha(source), Rig.Sha(file.Path));
         Assert.Single(rig.HostFiles);
         Assert.Empty(new PendingSends(rig.GuestPaths.PendingFile).Sends);
+    }
+
+    [Theory]
+    [MemberData(nameof(Guests))]
+    public async Task AnItemQueuedAfterAGuestStoppedIsTakenOnceByTheNextRun(Which guest)
+    {
+        await using var rig = await Rig.CreateAsync(Which.Rust, guest);
+        await rig.PairAsync();
+        await Rig.Until(() => rig.Guest.IsReachable(rig.Host.DesktopId));
+        rig.Guest.Dispose();
+
+        rig.Host.QueueText(rig.GuestId, "while nobody listened", clip: false);
+        await Task.Delay(500);
+        Assert.Single(rig.Host.Pending(rig.GuestId));
+        rig.OpenGuest();
+        rig.Guest.Start();
+
+        var text = await Rig.Until(() => rig.GuestTexts.FirstOrDefault(), 30, "the text to arrive");
+        Assert.Equal("while nobody listened", text.Text);
+        await Rig.Until(() => rig.Host.Pending(rig.GuestId).Count == 0, 20, "the outbox to empty");
+        Assert.Single(rig.GuestTexts);
     }
 
     [Theory]
