@@ -34,6 +34,14 @@
     <ProjectReference Include="..\LazySend.Core\LazySend.Core.csproj" />
   </ItemGroup>
 
+  <!-- The Rust link core is built in when RustLinkDir names the folder with its library and bindings (scripts/rust_link_build.sh); otherwise the app has the C# core only. -->
+  <ItemGroup Condition="'$(RustLinkDir)' != ''">
+    <ProjectReference Include="..\LazySend.RustCore\LazySend.RustCore.csproj" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(RustLinkDir)' != ''">
+    <DefineConstants>$(DefineConstants);RUST_LINK</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="LazySend.App.Tests" />
   </ItemGroup>

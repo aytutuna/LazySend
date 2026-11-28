@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The phone link on the Rust core: IHostLink and IGuestLink over the generated C# bindings of LazyKit's lazy-link-ffi.
+    Not part of LazySend.sln: it needs the native library and the bindings built first (scripts/rust_link_build.sh), with
+    RustLinkDir pointing at the folder that holds both. The app and the tests that need it pass the same property.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>LazySend.RustCore</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);CS8981;CS1591;CS0108;CS0649;CS8618</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LazySend.Core\LazySend.Core.csproj" />
+    <Compile Include="$(RustLinkDir)/lazy_link_ffi.cs" Link="Generated/lazy_link_ffi.cs" />
+    <None Include="$(RustLinkDir)/lazy_link_ffi.dll" CopyToOutputDirectory="PreserveNewest" Link="lazy_link_ffi.dll" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="LazySend.RustLink.Tests" />
+  </ItemGroup>
+
+</Project>
