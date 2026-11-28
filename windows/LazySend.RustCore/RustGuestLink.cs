@@ -310,7 +310,14 @@ public sealed class RustGuestLink : IGuestLink
         }
         finally
         {
-            Remember(hostId, session.Host().GetAwaiter().GetResult());
+            try
+            {
+                Remember(hostId, await session.Host().ConfigureAwait(false));
+            }
+            catch (SendFailure)
+            {
+                // What the session learned is only a convenience.
+            }
         }
     }
 
