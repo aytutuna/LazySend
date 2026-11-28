@@ -32,7 +32,7 @@ public class SendLinkBindingTests
         public void DeviceRemoved(SendDevice device) { }
         public void TextReceived(SendReceivedText item) => Texts.Add(item.Text ?? item.Url ?? "");
         public void FileReceived(SendReceivedFile file) { }
-        public void ApprovalSettled() => Interlocked.Increment(ref Settled);
+        public void ApprovalSettled(string guestId) => Interlocked.Increment(ref Settled);
     }
 
     private sealed class Sink : SendCollectSink
@@ -66,7 +66,9 @@ public class SendLinkBindingTests
             var sink = new Sink();
             using var collector = new SendCollector(record, guest.Id, Path.Combine(dir, "got"), Path.Combine(dir, "index"), new Platform());
             Assert.False(await collector.Collect(0, sink));
-            Assert.Equal("and back", Assert.Single(sink.Items).Text);
+            var received = Assert.Single(sink.Items);
+            Assert.Equal("and back", received.Text);
+            Assert.False(string.IsNullOrEmpty(received.Id));
 
             // A refusal carries its sentence as Reason and the host's code.
             host.ClosePairing();
