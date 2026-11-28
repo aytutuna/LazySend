@@ -12,7 +12,9 @@ namespace LazySend.Core.Tests;
 /// <summary>
 /// The C# core against the Rust one in both directions. LAZY_CROSS_CLI names the Rust cross example
 /// (cargo build -p lazy-send-link --example cross in LazyKit/rust); without it these tests do nothing,
-/// and with LAZY_CROSS_REQUIRED=1 they fail instead.
+/// and with LAZY_CROSS_REQUIRED=1 they fail instead. LazySend's own CI leaves it unset on purpose: it has no Rust
+/// build of the example. LazyKit's send-link-cross workflow builds it and sets LAZY_CROSS_REQUIRED=1, which is
+/// where these tests are enforced.
 /// </summary>
 [Trait("Category", "Cross")]
 public class RustCrossTests
