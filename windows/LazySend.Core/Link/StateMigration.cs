@@ -12,6 +12,8 @@ namespace LazySend.Core;
 /// stopped half way starts again. Running it for the mode already last used does nothing. The files of the core being left stay
 /// as they were, except that going back to C# replaces its files with what the Rust core knows. hosts.json, pending.json and
 /// guest-index are the same for both and are not touched.
+/// Known limit: a build older than this one runs the C# core without writing the mode, so after a Rust run the next
+/// build of this one still sees "rust" and replaces the C# files with the Rust state, losing what the older build changed.
 /// </summary>
 public static class StateMigration
 {
@@ -61,6 +63,8 @@ public static class StateMigration
         ConvertEach(Path.Combine(rust, "incoming"), paths.IncomingDirectory, IncomingTimes, toMilliseconds: false);
         Merge(Path.Combine(rust, "index"), paths.IndexDirectory);
         Note(paths, CSharp);
+        // Only now: a run that stopped before the mode was written merges the guest's texts again.
+        File.Delete(paths.GuestHistoryFile);
     }
 
     private static void Note(SendPaths paths, string mode)
@@ -94,7 +98,6 @@ public static class StateMigration
             ordered.Add(item.DeepClone());
         }
         Write(paths.HistoryFile, new JsonObject { ["items"] = ordered });
-        File.Delete(paths.GuestHistoryFile);
     }
 
     private static void Convert(string from, string to, string list, string[] fields, bool toMilliseconds)
