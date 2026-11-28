@@ -15,6 +15,7 @@ archs=("$@")
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 target="${CARGO_TARGET_DIR:-$kit/rust/target}"
+py="$(command -v python || command -v python3)"
 
 for arch in "${archs[@]}"; do
   case "$arch" in
@@ -22,10 +23,12 @@ for arch in "${archs[@]}"; do
     arm64) triple=aarch64-pc-windows-msvc ;;
     *) echo "unknown architecture $arch" >&2; exit 1 ;;
   esac
-  (cd "$kit/rust" && CARGO_TARGET_DIR="$target" cargo build --release -p lazy-link-ffi --target "$triple")
+  # The C runtime is linked in: a Store package does not carry the Visual C++ redistributable, and a clean PC may not have it.
+  (cd "$kit/rust" && CARGO_TARGET_DIR="$target" RUSTFLAGS="-C target-feature=+crt-static" cargo build --release -p lazy-link-ffi --target "$triple")
   rm -rf "${out:?}/$arch"
   mkdir -p "$out/$arch"
   cp "$target/$triple/release/lazy_link_ffi.dll" "$out/$arch/"
+  "$py" -I "$(dirname "$0")/check_pe_imports.py" "$out/$arch/lazy_link_ffi.dll"
   # The bindings are the same whichever architecture they were read from.
   (cd "$kit/rust" && uniffi-bindgen-cs --library "$out/$arch/lazy_link_ffi.dll" --out-dir "$out/$arch")
   cp "$kit/THIRD-PARTY-NOTICES.txt" "$out/$arch/RUST-THIRD-PARTY-NOTICES.txt"

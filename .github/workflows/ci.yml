@@ -53,13 +53,12 @@ jobs:
       # The app on the C# core alone, as a build without RustLinkDir is.
       - name: Test
         run: dotnet test windows\LazySend.sln
-      # The same tests with the Rust core built into the app, and the app's link made on each core.
+      # The same tests with the Rust core built into the app; the App tests start its link on both cores.
       - name: Test with the Rust core built in
         shell: bash
         run: |
           dir="$(cygpath -m "$PWD/.scratch/rust-link/x64")"
           dotnet test windows/LazySend.sln -p:RustLinkDir="$dir"
-          LAZYSEND_RUST_LINK=1 dotnet test windows/LazySend.App.Tests -p:RustLinkDir="$dir"
       - name: Rust link core through its bindings and adapters
         shell: bash
         run: dotnet test windows/LazySend.RustLink.Tests -p:RustLinkDir="$(cygpath -m "$PWD/.scratch/rust-link/x64")"

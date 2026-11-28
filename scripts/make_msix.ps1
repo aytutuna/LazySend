@@ -4,7 +4,7 @@ writes LazySend_<version>.msixupload to -Out. With both folders the upload holds
 packages, with one just that package.
 
   pwsh scripts/make_msix.ps1 -X64 <folder> [-Arm64 <folder>] -Out <folder>
-       [-IdentityName <name> -Publisher <CN=...> -PublisherDisplayName <text>]
+       [-RequireRust] [-IdentityName <name> -Publisher <CN=...> -PublisherDisplayName <text>]
 
 The identity values come from Partner Center. Without them the manifest keeps its PartnerCenter...
 names, which is enough to check that the package builds but not to submit it.
@@ -15,7 +15,8 @@ param(
     [Parameter(Mandatory)] [string] $Out,
     [string] $IdentityName,
     [string] $Publisher,
-    [string] $PublisherDisplayName
+    [string] $PublisherDisplayName,
+    [switch] $RequireRust
 )
 
 $ErrorActionPreference = 'Stop'
@@ -61,6 +62,7 @@ function New-Package([string] $publish, [string] $arch) {
 
     # The Rust link core is in the publish when it was built with -p:RustLinkDir; its architecture must be the package's, and its notices go with it.
     $native = Join-Path $stage 'lazy_link_ffi.dll'
+    if ($RequireRust -and -not (Test-Path $native)) { throw "lazy_link_ffi.dll is not in $publish. Build it (scripts/rust_link_build.sh) and publish with its -p:RustLinkDir." }
     if (Test-Path $native) {
         $bytes = [IO.File]::ReadAllBytes($native)
         $machine = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3C) + 4)

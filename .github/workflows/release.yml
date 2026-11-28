@@ -64,7 +64,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          ./scripts/make_msix.ps1 `
+          ./scripts/make_msix.ps1 -RequireRust `
             -X64 (Join-Path $env:RUNNER_TEMP 'publish-x64') `
             -Arm64 (Join-Path $env:RUNNER_TEMP 'publish-arm64') `
             -Out (Join-Path $env:RUNNER_TEMP 'store') `
