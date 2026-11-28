@@ -1,9 +1,9 @@
 Lazy Send third-party notices
 
-Lazy Send's source is public to read under the PolyForm Noncommercial
-License (the LICENSE file). This file lists the code and data from other
-people that is part of the Windows, Android and iPhone apps, where it came
-from and under what terms.
+Lazy Send's own code is copyright Alazy Inc., all rights reserved (see the
+LICENSE file). The components below keep their own licenses. This file lists
+the code and data from other people that is part of the Windows, Android and
+iPhone apps, where it came from and under what terms.
 
 
 1. Code that ships with the app
