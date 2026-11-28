@@ -232,6 +232,65 @@ public class SharedLinkDataTests
     }
 
     [Fact]
+    public void RequestHeadsAreReadAsTheDataSays()
+    {
+        var failures = new List<string>();
+        foreach (var c in Load("http-heads.json").GetProperty("cases").EnumerateArray())
+        {
+            string name = c.GetProperty("name").GetString()!;
+            byte[] bytes = Encoding.Latin1.GetBytes(c.GetProperty("request").GetString()!);
+            var parsed = LinkHttp.Parse(bytes);
+            switch (c.GetProperty("result").GetString())
+            {
+                case "incomplete":
+                    if (parsed.Status != HttpParseStatus.Incomplete) failures.Add($"{name}: not incomplete");
+                    break;
+                case "invalid":
+                    if (parsed.Status != HttpParseStatus.Invalid || parsed.ErrorStatus != c.GetProperty("status").GetInt32()) failures.Add($"{name}: {parsed.Status} {parsed.ErrorStatus}");
+                    break;
+                default:
+                {
+                    if (parsed.Head is not { } head)
+                    {
+                        failures.Add($"{name}: refused with {parsed.ErrorStatus}");
+                        break;
+                    }
+                    long? length = c.GetProperty("contentLength").ValueKind == JsonValueKind.Null ? null : c.GetProperty("contentLength").GetInt64();
+                    string rest = Encoding.Latin1.GetString(bytes[parsed.Consumed..]);
+                    bool same = head.Method == c.GetProperty("method").GetString() && head.Path == c.GetProperty("path").GetString()
+                                && head.Query == c.GetProperty("query").GetString() && head.ContentLength == length
+                                && head.ExpectsContinue == c.GetProperty("expectsContinue").GetBoolean() && head.BearerToken == Str(c, "bearer")
+                                && rest == (Str(c, "rest") ?? "");
+                    if (!same) failures.Add($"{name}: read as {head.Method} {head.Target}");
+                    break;
+                }
+            }
+        }
+        NoFailures(failures);
+    }
+
+    [Fact]
+    public void TheFieldsOfAnItemFollowTheRulesInTheData()
+    {
+        var data = Load("item-rules.json");
+        var failures = new List<string>();
+        foreach (var id in data.GetProperty("sendIds").GetProperty("valid").EnumerateArray()) if (!Protocol.IsValidSendId(id.GetString()!)) failures.Add($"send id {id} refused");
+        foreach (var id in data.GetProperty("sendIds").GetProperty("invalid").EnumerateArray()) if (Protocol.IsValidSendId(id.GetString()!)) failures.Add($"send id {id} accepted");
+        foreach (var id in data.GetProperty("sourceIds").GetProperty("valid").EnumerateArray()) if (!GalleryIndex.IsValidSourceId(id.GetString())) failures.Add($"source id {id} refused");
+        foreach (var id in data.GetProperty("sourceIds").GetProperty("invalid").EnumerateArray()) if (GalleryIndex.IsValidSourceId(id.GetString())) failures.Add($"source id {id} accepted");
+        foreach (var url in data.GetProperty("urls").GetProperty("valid").EnumerateArray()) if (!ReceivedLinks.IsAcceptable(url.GetString())) failures.Add($"{url} refused");
+        foreach (var url in data.GetProperty("urls").GetProperty("invalid").EnumerateArray()) if (ReceivedLinks.IsAcceptable(url.GetString())) failures.Add($"{url} accepted");
+        foreach (var c in data.GetProperty("dates").EnumerateArray())
+        {
+            string text = c.GetProperty("text").GetString()!;
+            long? read = Protocol.FromJson<ItemRequest>(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { modified = text })))?.Modified?.ToUnixTimeMilliseconds();
+            long? want = c.GetProperty("ms").ValueKind == JsonValueKind.Null ? null : c.GetProperty("ms").GetInt64();
+            if (read != want) failures.Add($"\"{text}\" read as {read}, expected {want}");
+        }
+        NoFailures(failures);
+    }
+
+    [Fact]
     public void LargeFileIsDescribedByItsSizeAndFingerprint()
     {
         var data = Load("large-file.json");
