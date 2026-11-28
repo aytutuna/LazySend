@@ -24,8 +24,6 @@ jobs:
             echo "CONTRACTS.md is a local note: it is not tracked and no text names it"
             exit 1
           fi
-      - name: Test
-        run: dotnet test windows\LazySend.sln
       - name: LazyKit commit from testdata/link.pin
         id: kit
         working-directory: .
@@ -43,12 +41,28 @@ jobs:
         shell: bash
         run: bash scripts/link_testdata.sh kit kit
       - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+        with:
+          targets: aarch64-pc-windows-msvc
       # fc32e9b is the tag v0.12.0+v0.32.0
       - name: Install uniffi-bindgen-cs
         run: cargo install uniffi-bindgen-cs --git https://github.com/NordSecurity/uniffi-bindgen-cs --rev fc32e9bbf91ee66b0b92241f575cbce1bf5e3151 --locked
-      - name: Rust link core through its C# bindings
+      # Both architectures, so the Store package's arm64 library is known to build; the tests run on x64.
+      - name: Build the Rust link core
         shell: bash
-        run: bash scripts/rust_link_cs.sh kit
+        run: bash scripts/rust_link_build.sh kit .scratch/rust-link x64 arm64
+      # The app on the C# core alone, as a build without RustLinkDir is.
+      - name: Test
+        run: dotnet test windows\LazySend.sln
+      # The same tests with the Rust core built into the app, and the app's link made on each core.
+      - name: Test with the Rust core built in
+        shell: bash
+        run: |
+          dir="$(cygpath -m "$PWD/.scratch/rust-link/x64")"
+          dotnet test windows/LazySend.sln -p:RustLinkDir="$dir"
+          LAZYSEND_RUST_LINK=1 dotnet test windows/LazySend.App.Tests -p:RustLinkDir="$dir"
+      - name: Rust link core through its bindings and adapters
+        shell: bash
+        run: dotnet test windows/LazySend.RustLink.Tests -p:RustLinkDir="$(cygpath -m "$PWD/.scratch/rust-link/x64")"
 
   android:
     runs-on: ubuntu-latest
