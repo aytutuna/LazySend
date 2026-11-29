@@ -5,5 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <InvariantGlobalization>false</InvariantGlobalization>
+    <!-- The Rust link core's library and bindings, built by scripts/rust_link_build.sh; the other architecture's folder for a publish. -->
+    <RustLinkDir Condition="'$(RustLinkDir)' == ''">$(MSBuildThisFileDirectory)..\.scratch\rust-link\x64</RustLinkDir>
   </PropertyGroup>
 </Project>

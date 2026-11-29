@@ -24,14 +24,6 @@ public partial class SettingsWindow : Window
         }
         SendToBox.IsChecked = ShellIntegration.SendToShortcut;
         if (!ShellIntegration.SendToAvailable) SendToBox.Visibility = Visibility.Collapsed;
-#if DEBUG
-        if (LinkFactory.RustBuiltIn)
-        {
-            RustBox.Visibility = Visibility.Visible;
-            // What runs now, not what was asked for: a core that could not start does not show as on.
-            RustBox.IsChecked = model.Host is not CsHostLink;
-        }
-#endif
         _loading = false;
     }
 
@@ -61,11 +53,6 @@ public partial class SettingsWindow : Window
     private void Copy_Changed(object sender, RoutedEventArgs e)
     {
         if (!_loading) _model.Settings.CopyReceivedText = CopyBox.IsChecked == true;
-    }
-
-    private void Rust_Changed(object sender, RoutedEventArgs e)
-    {
-        if (!_loading) _model.Settings.UseRustLink = RustBox.IsChecked == true;
     }
 
     private void Start_Changed(object sender, RoutedEventArgs e) => Apply(StartBox, v => ShellIntegration.StartWithWindows = v);

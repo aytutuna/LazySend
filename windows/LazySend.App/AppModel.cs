@@ -27,8 +27,7 @@ public sealed partial class AppModel : IDisposable
         Settings = new AppSettings(paths);
         _certificates = certificates;
         var certificate = certificates.Current();
-        var links = LinkFactory.Create(paths, certificate, Settings.UseRustLink, typeof(AppModel).Assembly.GetName().Version?.ToString(3) ?? "1.0");
-        (Host, Guest, LinkNotice) = links;
+        (Host, Guest) = LinkStart.Create(paths, certificate, typeof(AppModel).Assembly.GetName().Version?.ToString(3) ?? "1.0");
         _renewalCheck = new CertificateRenewal(certificate.Thumbprint, certificates.Current, c => Host.ReplaceCertificate(c),
                                                text => _ui.BeginInvoke(() => Notice?.Invoke(this, text)));
         Host.ApprovePairing = (request, match, cancellation) =>
@@ -43,8 +42,6 @@ public sealed partial class AppModel : IDisposable
     public IHostLink Host { get; }
     public IGuestLink Guest { get; }
 
-    /// <summary>How the link started when that is worth telling (the Rust core was asked for and C# runs, or the other way round); null otherwise.</summary>
-    public string? LinkNotice { get; }
     public AppSettings Settings { get; }
 
     public int Port { get; private set; }
@@ -87,8 +84,6 @@ public sealed partial class AppModel : IDisposable
         _renewal.Start();
         StatusChanged?.Invoke(this, EventArgs.Empty);
         ReadFirewall();
-        // Queued, so the windows made after Start hear it.
-        if (LinkNotice is { } notice) _ui.BeginInvoke(() => Notice?.Invoke(this, notice));
     }
 
     public void ReadFirewall() => Task.Run(() => FirewallReader.Read(Environment.ProcessPath ?? "", Packaging.FirewallTokens)).ContinueWith(read =>

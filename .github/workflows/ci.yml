@@ -50,18 +50,11 @@ jobs:
       - name: Build the Rust link core
         shell: bash
         run: bash scripts/rust_link_build.sh kit .scratch/rust-link x64 arm64
-      # The app on the C# core alone, as a build without RustLinkDir is.
+      # The app and its tests run on the Rust core in .scratch/rust-link/x64; the RustLink tests also check the adapters against it.
       - name: Test
         run: dotnet test windows\LazySend.sln
-      # The same tests with the Rust core built into the app; the App tests start its link on both cores.
-      - name: Test with the Rust core built in
-        shell: bash
-        run: |
-          dir="$(cygpath -m "$PWD/.scratch/rust-link/x64")"
-          dotnet test windows/LazySend.sln -p:RustLinkDir="$dir"
       - name: Rust link core through its bindings and adapters
-        shell: bash
-        run: dotnet test windows/LazySend.RustLink.Tests -p:RustLinkDir="$(cygpath -m "$PWD/.scratch/rust-link/x64")"
+        run: dotnet test windows\LazySend.RustLink.Tests
 
   android:
     runs-on: ubuntu-latest

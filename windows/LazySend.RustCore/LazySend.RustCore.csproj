@@ -1,9 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    The phone link on the Rust core: IHostLink and IGuestLink over the generated C# bindings of LazyKit's lazy-link-ffi.
-    Not part of LazySend.sln: it needs the native library and the bindings built first (scripts/rust_link_build.sh), with
-    RustLinkDir pointing at the folder that holds both. The app and the tests that need it pass the same property.
+    The phone link: the host and the guest over the generated C# bindings of LazyKit's lazy-link-ffi. Every build needs the native
+    library and the bindings made first (scripts/rust_link_build.sh), in RustLinkDir (the x64 folder under .scratch\rust-link unless
+    the build says otherwise).
   -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -11,6 +11,10 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <NoWarn>$(NoWarn);CS8981;CS1591;CS0108;CS0649;CS8618</NoWarn>
   </PropertyGroup>
+
+  <Target Name="NeedRustLink" BeforeTargets="BeforeBuild;BeforeResolveReferences;CoreCompile" Condition="!Exists('$(RustLinkDir)/lazy_link_ffi.dll') Or !Exists('$(RustLinkDir)/lazy_link_ffi.cs')">
+    <Error Text="The Rust link core is not built: $(RustLinkDir) has no lazy_link_ffi.dll and lazy_link_ffi.cs. Run scripts/rust_link_build.sh &lt;LazyKit checkout&gt; .scratch/rust-link x64, or pass -p:RustLinkDir=&lt;folder&gt;." />
+  </Target>
 
   <ItemGroup>
     <ProjectReference Include="..\LazySend.Core\LazySend.Core.csproj" />
