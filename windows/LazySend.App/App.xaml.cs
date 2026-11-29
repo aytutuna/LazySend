@@ -50,6 +50,12 @@ public partial class App : Application
             Shutdown(1);
             return;
         }
+        catch (LinkStartException error)
+        {
+            MessageBox.Show(error.Message, "Lazy Send", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(1);
+            return;
+        }
         _model.Start();
         _model.Arrived += OnArrived;
         _model.Copied += (_, text) => _tray?.Balloon("Lazy Send", text, force: true);

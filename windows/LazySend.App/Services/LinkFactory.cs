@@ -15,34 +15,63 @@ internal static class LinkFactory
         false;
 #endif
 
+#if RUST_LINK
+    /// <summary>Opens the Rust core on its state; tests replace it.</summary>
+    internal static Func<SendPaths, X509Certificate2, HostStore, PendingSends, string, (IHostLink Host, IGuestLink Guest)> OpenRust { get; set; } =
+        LazySend.RustCore.RustLinks.Create;
+#endif
+
     public static (IHostLink Host, IGuestLink Guest) Create(SendPaths paths, X509Certificate2 certificate, bool rust, string appVersion)
     {
         var hosts = new HostStore(Path.Combine(paths.Settings, "hosts.json"));
         var pending = new PendingSends(paths.PendingFile);
+        bool rustFailed = false;
 #if RUST_LINK
         if (rust)
         {
             try
             {
                 StateMigration.ToRust(paths);
-                return LazySend.RustCore.RustLinks.Create(paths, certificate, hosts, pending, appVersion);
+                return OpenRust(paths, certificate, hosts, pending, appVersion);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException
                                           or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException
                                           or DllNotFoundException or BadImageFormatException)
             {
-                Log(paths, "The Rust phone link could not start, so the C# one is used", e);
+                rustFailed = true;
+                Log(paths, "The Rust phone link could not start", e);
             }
         }
 #endif
-        try
+        // While the mode says "rust" the Rust state is the current one: the C# files are behind it, and C# running on them
+        // would be overwritten by the next move back. They are used only once the state has been moved back to them.
+        if (StateMigration.LastMode(paths) == StateMigration.Rust)
         {
-            StateMigration.ToCSharp(paths);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException or System.Text.Json.JsonException)
-        {
-            // The files stay as they were and are tried again at the next start.
-            Log(paths, "The state of the Rust phone link could not be moved back", e);
+            try
+            {
+                StateMigration.ToCSharp(paths);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException or System.Text.Json.JsonException)
+            {
+                Log(paths, "The state of the Rust phone link could not be moved back", e);
+#if RUST_LINK
+                if (!rustFailed)
+                {
+                    try
+                    {
+                        return OpenRust(paths, certificate, hosts, pending, appVersion);
+                    }
+                    catch (Exception again) when (again is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException
+                                                      or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException
+                                                      or DllNotFoundException or BadImageFormatException)
+                    {
+                        Log(paths, "The Rust phone link could not start", again);
+                    }
+                }
+#endif
+                throw new LinkStartException($"Lazy Send ran its phone link on its new core last time, and its files could not be moved back: {e.Message} "
+                                             + $"Nothing was changed. The files are in {paths.State} and {paths.Settings}. Free that folder or run the new core again.", e);
+            }
         }
         var service = new LinkService(paths, certificate, new LinkServerOptions { AllowPeer = LocalNetworks.IsAllowedPeer });
         var guest = new GuestService(hosts, service.History, service.Settings, pending, service.Devices.DesktopId, Environment.MachineName, appVersion);
@@ -63,3 +92,6 @@ internal static class LinkFactory
         }
     }
 }
+
+/// <summary>The phone link cannot start on either core without risking what is kept; the message says what and where.</summary>
+public sealed class LinkStartException(string message, Exception inner) : Exception(message, inner);

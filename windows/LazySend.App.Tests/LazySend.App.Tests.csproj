@@ -15,6 +15,10 @@
     </PackageReference>
   </ItemGroup>
 
+  <PropertyGroup Condition="'$(RustLinkDir)' != ''">
+    <DefineConstants>$(DefineConstants);RUST_LINK</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\LazySend.App\LazySend.App.csproj" />
     <Using Include="Xunit" />

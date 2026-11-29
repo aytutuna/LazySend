@@ -153,6 +153,84 @@ public sealed class LinkFactoryTests : IDisposable
         }
     }
 
+    private async Task PairANewPhoneAsync(IHostLink host)
+    {
+        var certificate = SelfSignedCertificate.Create("test");
+        var (other, guest) = LinkFactory.Create(Paths("phone-" + Guid.NewGuid().ToString("N")), certificate, rust: false, "1.0");
+        try
+        {
+            host.ApprovePairing = (_, _, _) => Task.FromResult(true);
+            host.Start(0);
+            var offer = host.OpenPairing(["127.0.0.1"]);
+            guest.Start();
+            await guest.PairWithLinkAsync(PairingUri.Parse(offer.Text), _ => { }, CancellationToken.None);
+        }
+        finally
+        {
+            guest.Dispose();
+            await other.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task AStateThatCannotBeMovedBackKeepsTheRustCoreRunningAndLosesNothing()
+    {
+        if (!LinkFactory.RustBuiltIn) return;
+        var paths = Paths("pc");
+        var certificate = SelfSignedCertificate.Create("test");
+        var (first, firstGuest) = LinkFactory.Create(paths, certificate, rust: true, "1.0");
+        firstGuest.Dispose();
+        await first.DisposeAsync();
+        // The mode cannot be written, so every move back stops at its last step.
+        Directory.CreateDirectory(paths.LinkModeFile + ".tmp");
+
+        var (host, guest) = LinkFactory.Create(paths, certificate, rust: false, "1.0");
+        Assert.IsNotType<CsHostLink>(host);
+        await PairANewPhoneAsync(host);
+        guest.Dispose();
+        await host.DisposeAsync();
+
+        var (again, againGuest) = LinkFactory.Create(paths, certificate, rust: false, "1.0");
+        Assert.IsNotType<CsHostLink>(again);
+        Assert.Equal(1, again.Devices.Count);
+        againGuest.Dispose();
+        await again.DisposeAsync();
+
+        Directory.Delete(paths.LinkModeFile + ".tmp");
+        var (back, backGuest) = LinkFactory.Create(paths, certificate, rust: false, "1.0");
+        Assert.IsType<CsHostLink>(back);
+        Assert.Equal(1, back.Devices.Count);
+        backGuest.Dispose();
+        await back.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task WhenNeitherCoreCanStartTheMessageSaysWhereTheFilesAre()
+    {
+        if (!LinkFactory.RustBuiltIn) return;
+        var paths = Paths("pc");
+        var certificate = SelfSignedCertificate.Create("test");
+        var (first, firstGuest) = LinkFactory.Create(paths, certificate, rust: true, "1.0");
+        firstGuest.Dispose();
+        await first.DisposeAsync();
+        Directory.CreateDirectory(paths.LinkModeFile + ".tmp");
+#if RUST_LINK
+        var real = LinkFactory.OpenRust;
+        LinkFactory.OpenRust = (_, _, _, _, _) => throw new IOException("the library is not there");
+        try
+        {
+            var failure = Assert.Throws<LinkStartException>(() => LinkFactory.Create(paths, certificate, rust: false, "1.0"));
+
+            Assert.Contains(paths.State, failure.Message);
+            Assert.Contains(paths.Settings, failure.Message);
+        }
+        finally
+        {
+            LinkFactory.OpenRust = real;
+        }
+#endif
+    }
+
     [Fact]
     public async Task TheRustHostIsClosedFromAThreadWhoseContextIsNeverPumped()
     {
