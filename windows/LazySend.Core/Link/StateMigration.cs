@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -11,6 +12,8 @@ namespace LazySend.Core;
 /// same for the Rust core and are not touched, and the C# files are left where they are. It runs once: <c>migrated.txt</c> in the
 /// Rust folder is written last, so a run that stopped half way starts again, and a run after that does nothing. State that an earlier
 /// build already kept in the Rust folder (its old <c>link-mode.txt</c> says "rust") is the current one and is not overwritten.
+/// Known limit: going back to an older development build that runs the C# core uses the C# files, which stopped changing here, and a
+/// later build of this one does not take them over again, because the marker says it was done.
 /// </summary>
 public static class StateMigration
 {
@@ -38,9 +41,8 @@ public static class StateMigration
             ConvertEach(paths.IncomingDirectory, Path.Combine(rust, "incoming"), IncomingTimes);
             Merge(paths.IndexDirectory, Path.Combine(rust, "index"));
         }
-        string temp = marker + ".tmp";
-        File.WriteAllText(temp, "1");
-        File.Move(temp, marker, overwrite: true);
+        // Every file above is on the disk before the marker says so. NTFS keeps a rename in its journal, so no folder needs flushing.
+        WriteFlushed(marker, "1"u8.ToArray());
         if (File.Exists(oldMode)) File.Delete(oldMode);
     }
 
@@ -75,7 +77,10 @@ public static class StateMigration
             string target = Path.Combine(to, Path.GetFileName(file));
             var known = File.Exists(target) ? File.ReadLines(target).Where(l => l.Length > 0).ToHashSet(StringComparer.Ordinal) : [];
             var added = File.ReadLines(file).Where(l => l.Length > 0 && known.Add(l)).ToList();
-            if (added.Count > 0) File.AppendAllLines(target, added);
+            if (added.Count == 0) continue;
+            using var stream = new FileStream(target, FileMode.Append, FileAccess.Write, FileShare.None);
+            stream.Write(Encoding.UTF8.GetBytes(string.Concat(added.Select(id => id + (char)10))));
+            stream.Flush(flushToDisk: true);
         }
     }
 
@@ -106,8 +111,18 @@ public static class StateMigration
     private static void Write(string path, JsonNode node)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        WriteFlushed(path, JsonSerializer.SerializeToUtf8Bytes(node, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    /// <summary>Written whole to a temporary file, flushed to the disk and renamed, so a crash leaves the old file or the new one.</summary>
+    private static void WriteFlushed(string path, byte[] bytes)
+    {
         string temp = path + ".tmp";
-        File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(node, new JsonSerializerOptions { WriteIndented = true }));
+        using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            stream.Write(bytes);
+            stream.Flush(flushToDisk: true);
+        }
         File.Move(temp, path, overwrite: true);
     }
 }
