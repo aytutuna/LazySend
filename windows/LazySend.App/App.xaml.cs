@@ -43,6 +43,19 @@ public partial class App : Application
         try
         {
             _model = new AppModel(SendPaths.Default, new CertificateStore(), Dispatcher);
+            _model.Start();
+            _model.Arrived += OnArrived;
+            _model.Copied += (_, text) => _tray?.Balloon("Lazy Send", text, force: true);
+            _model.PairingRequested += (_, name) =>
+            {
+                if (MainWindow is not { IsVisible: true }) _tray?.Balloon("Pairing request", $"{name} wants to pair. Open Lazy Send to answer.", force: true);
+            };
+            _channel = new InstanceChannel(Opened);
+            var window = new MainWindow(_model);
+            MainWindow = window;
+            _tray = new TrayIcon(window.ShowAndActivate, Quit);
+            if (!minimized || files.Count > 0) window.Show();
+            if (files.Count > 0) SendOrShow(files);
         }
         catch (CryptographicException error)
         {
@@ -64,19 +77,6 @@ public partial class App : Application
             Shutdown(1);
             return;
         }
-        _model.Start();
-        _model.Arrived += OnArrived;
-        _model.Copied += (_, text) => _tray?.Balloon("Lazy Send", text, force: true);
-        _model.PairingRequested += (_, name) =>
-        {
-            if (MainWindow is not { IsVisible: true }) _tray?.Balloon("Pairing request", $"{name} wants to pair. Open Lazy Send to answer.", force: true);
-        };
-        _channel = new InstanceChannel(Opened);
-        var window = new MainWindow(_model);
-        MainWindow = window;
-        _tray = new TrayIcon(window.ShowAndActivate, Quit);
-        if (!minimized || files.Count > 0) window.Show();
-        if (files.Count > 0) SendOrShow(files);
     }
 
     internal static IReadOnlyList<string> FilesOf(IEnumerable<string> args) =>
