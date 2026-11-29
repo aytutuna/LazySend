@@ -67,7 +67,7 @@ class GalleryFeed(
     val progress: StateFlow<Map<String, FeedProgress>> get() = shown
 
     init {
-        outbox.onAcknowledged = ::acknowledged
+        outbox.addListener(::acknowledged)
         publish()
     }
 

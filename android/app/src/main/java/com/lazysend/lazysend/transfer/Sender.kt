@@ -2,7 +2,6 @@ package com.lazysend.lazysend.transfer
 
 import android.content.Context
 import android.net.Uri
-import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import com.lazysend.lazysend.data.Direction
 import com.lazysend.lazysend.data.EntryKind
@@ -10,19 +9,12 @@ import com.lazysend.lazysend.data.EntryState
 import com.lazysend.lazysend.data.Pc
 import com.lazysend.lazysend.data.Timeline
 import com.lazysend.lazysend.data.TimelineEntry
-import com.lazysend.lazysend.link.DataSource
 import com.lazysend.lazysend.host.CLIP_MAX_AGE_MS
-import com.lazysend.lazysend.link.ItemRequest
-import com.lazysend.lazysend.link.LinkClient
-import com.lazysend.lazysend.link.LinkException
-import com.lazysend.lazysend.link.Uploader
-import com.lazysend.lazysend.link.missingIds
+import com.lazysend.lazysend.link.isCancelled
 import com.lazysend.lazysend.link.newSendId
-import com.lazysend.lazysend.link.sha256Hex
+import com.lazysend.lazysend.link.toException
 import java.io.File
 import java.io.IOException
-import java.io.InputStream
-import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +24,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import uniffi.lazy_link_ffi.SendFailure
+import uniffi.lazy_link_ffi.SendFileOptions
+import uniffi.lazy_link_ffi.SendSession
+import uniffi.lazy_link_ffi.SendProgress as ByteProgress
 
 /** What a row says when the person stopped it. */
 const val STOPPED = "Stopped"
@@ -49,14 +45,26 @@ fun galleryPcOf(rowId: String) = rowId.removePrefix(GALLERY_ROW)
 /** What the foreground notification of a running send shows. */
 data class SendProgress(val title: String, val text: String, val done: Long, val total: Long)
 
-/** Sends text, links, files and the gallery to a PC and keeps the timeline up to date. One upload runs at a time. */
+private const val GALLERY_BATCH = 1000
+
+/** The bytes of one file the computer has, as the core counts them. */
+private fun interface Bytes {
+    fun at(bytes: Long)
+}
+
+private fun Bytes.asProgress() = object : ByteProgress {
+    override fun progress(bytes: ULong) = at(bytes.toLong())
+}
+
+/** Sends text, links, files and the gallery to a PC over the Rust core and keeps the timeline up to date. One upload runs at a time. */
 class Sender(
     private val context: Context,
-    private val connector: PcConnector,
+    private val links: PcLinks,
     private val timeline: Timeline,
     private val assets: MediaAssets,
     private val clock: () -> Long = System::currentTimeMillis,
     val outgoing: Outgoing = Outgoing(File(context.noBackupFilesDir, "outgoing")),
+    private val library: AssetFiles = AssetFiles(context),
 ) {
     /** Sends that are being uploaded now, so a second ask for one does nothing. */
     private val uploading = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -72,12 +80,31 @@ class Sender(
     // A shot or paste is only worth putting on the clipboard while it is fresh; [at] is when it was made.
     private fun stillFresh(at: Long) = clock() - at <= CLIP_MAX_AGE_MS
 
+    /** What a failure of the core says on a row: a network failure is the computer being out of reach. */
+    private fun words(pc: Pc, failure: SendFailure): String =
+        if (failure is SendFailure.Network) "${pc.name} is not reachable." else failure.toException().message ?: "Not sent."
+
+    private suspend fun reached(pc: Pc, userAction: Boolean = true): Reach.Reached =
+        links.connect(pc, userAction = userAction) as? Reach.Reached ?: throw IOException("${pc.name} is not reachable.")
+
+    // The session learns where the computer answered; what it learned is kept whatever the send came to.
+    private suspend fun <T> withSession(pc: Pc, block: suspend (SendSession) -> T): T {
+        val session = links.session(pc)
+        try {
+            return block(session)
+        } catch (e: CancellationException) {
+            session.cancel()
+            throw e
+        } finally {
+            runCatching { links.remember(pc, session.host()) }
+            session.close()
+        }
+    }
+
     /** Sends a note; a lone http(s) address goes as a link. Returns the reason when it did not arrive. */
     suspend fun sendText(pc: Pc, text: String, clip: Boolean = false, at: Long = clock()): String? {
         val trimmed = text.trim()
         val isLink = trimmed.length <= 8192 && Regex("https?://\\S+").matches(trimmed)
-        val sendId = newSendId()
-        val item = if (isLink) ItemRequest("link", url = trimmed, sendId = sendId, clip = clip.takeIf { it }) else ItemRequest("text", text = text, sendId = sendId, clip = clip.takeIf { it })
         if (noteTooLong(text)) return "That is more than the 1 MB a note can hold. Send it as a file instead."
         val entry = TimelineEntry(
             UUID.randomUUID().toString(), clock(), Direction.Sent, if (isLink) EntryKind.Link else EntryKind.Text, pc.name,
@@ -85,19 +112,17 @@ class Sender(
         )
         timeline.add(entry)
         return try {
-            val reached = connector.connect(pc, userAction = true).reachedOrNull() ?: throw IOException("${pc.name} is not reachable.")
+            reached(pc)
             val fresh = clip && stillFresh(at)
-            reached.postItem(item.copy(clip = fresh.takeIf { it }))
+            withSession(pc) { if (isLink) it.sendLink(trimmed, fresh) else it.sendText(text, fresh) }
             timeline.update(entry.id) { it.copy(state = EntryState.Done, clip = fresh) }
             null
-        } catch (e: IOException) {
-            timeline.update(entry.id) { it.copy(state = EntryState.Failed, detail = e.message.orEmpty()) }
-            e.message ?: "Not sent."
-        } catch (e: LinkException) {
-            timeline.update(entry.id) { it.copy(state = EntryState.Failed, detail = e.message.orEmpty()) }
-            e.message
         } catch (e: CancellationException) {
             throw e
+        } catch (e: SendFailure) {
+            val reason = words(pc, e)
+            timeline.update(entry.id) { it.copy(state = EntryState.Failed, detail = reason) }
+            reason
         } catch (e: Exception) {
             timeline.update(entry.id) { it.copy(state = EntryState.Failed, detail = e.message.orEmpty()) }
             e.message ?: "Not sent."
@@ -178,17 +203,6 @@ class Sender(
         }
     }
 
-    private fun Reach.reachedOrNull(): LinkClient? = (this as? Reach.Reached)?.client
-
-    private fun refresher(pc: Pc, first: LinkClient): suspend () -> LinkClient {
-        var current: LinkClient? = first
-        return {
-            current?.also { current = null }
-                ?: connector.connect(pc, search = false).reachedOrNull()
-                ?: throw IOException("${pc.name} is not reachable.")
-        }
-    }
-
     private suspend fun upload(send: OutgoingSend) {
         val id = send.id
         if (!uploading.add(id)) return
@@ -196,7 +210,7 @@ class Sender(
         try {
             // Another run of the same row may have delivered it while this one waited for its turn.
             if (outgoing.get(id) == null) return
-            val pc = connector.pc(send.pcId)
+            val pc = links.pc(send.pcId)
             if (pc == null) {
                 outgoing.remove(id)
                 timeline.update(id) { it.copy(state = EntryState.Failed, detail = "This device is not paired any more") }
@@ -204,36 +218,36 @@ class Sender(
             }
             sentTo = pc
             timeline.update(id) { it.copy(state = EntryState.Active, detail = "") }
+            if (links.connect(pc, userAction = true) == Reach.Forgotten) return forgottenBy(pc, id)
             val file = outgoing.file(send)
-            val first = connector.connect(pc, userAction = true)
-            if (first == Reach.Forgotten) return forgottenBy(pc, id)
-            val reached = first.reachedOrNull() ?: throw IOException("${pc.name} is not reachable.")
-            val source = DataSource { offset -> openCopy(file, offset) }
             if (!send.clip) shown.value = SendProgress(send.name, pc.name, 0, send.size)
-            val hash = withContext(Dispatchers.IO) { sha256Hex(source) }
             val fresh = send.clip && stillFresh(send.at)
             timeline.update(id) { it.copy(clip = fresh) }
-            val request = ItemRequest("file", name = send.name, size = send.size, mime = send.mime, modified = send.modified, sha256 = hash, sendId = send.sendId, clip = fresh.takeIf { it })
             var lastReport = 0L
-            Uploader(refresher(pc, reached)).sendFile(request, source) { sent ->
-                val now = System.nanoTime()
-                if (now - lastReport > 250_000_000L || sent == send.size) {
-                    lastReport = now
-                    timeline.update(id) { it.copy(bytes = sent) }
-                    if (!send.clip) shown.value = SendProgress(send.name, pc.name, sent, send.size)
-                }
+            val options = SendFileOptions(null, null, send.sendId, fresh, send.mime)
+            withSession(pc) { session ->
+                session.sendFile(file.path, options, Bytes { sent ->
+                    val now = System.nanoTime()
+                    if (now - lastReport > 250_000_000L || sent == send.size) {
+                        lastReport = now
+                        timeline.update(id) { it.copy(bytes = sent) }
+                        if (!send.clip) shown.value = SendProgress(send.name, pc.name, sent, send.size)
+                    }
+                }.asProgress())
             }
             outgoing.remove(id)
             timeline.update(id) { it.copy(state = EntryState.Done, bytes = send.size) }
         } catch (e: CancellationException) {
             timeline.update(id) { it.copy(state = EntryState.Paused, detail = STOPPED) }
             throw e
-        } catch (e: LinkException) {
-            if (e.status == 401 && sentTo != null) {
+        } catch (e: SendFailure) {
+            if (e is SendFailure.Refused && e.status.toInt() == 401 && sentTo != null) {
                 forgottenBy(sentTo, id)
             } else {
-                if (e.status in 400..499 && e.status != 408 && e.status != 429) outgoing.update(id) { it.copy(refused = true) }
-                timeline.update(id) { it.copy(state = EntryState.Failed, detail = e.message.orEmpty()) }
+                if (e is SendFailure.Refused && e.status.toInt() in 400..499 && e.status.toInt() != 408 && e.status.toInt() != 429) {
+                    outgoing.update(id) { it.copy(refused = true) }
+                }
+                timeline.update(id) { it.copy(state = EntryState.Failed, detail = sentTo?.let { pc -> words(pc, e) } ?: e.message.orEmpty()) }
             }
         } catch (e: Exception) {
             // A file that cannot be read, a PC that cannot be reached and a refusal all end this one attempt, not the app; the copy stays.
@@ -247,23 +261,17 @@ class Sender(
     /** The PC does not know this phone any more: it is dropped, what waited for it fails, and the rows say why. */
     private fun forgottenBy(pc: Pc, id: String) {
         // Pairing again in the meantime replaced the secret; the refusal was for the old one and the computer stays.
-        if (connector.pc(pc.id)?.secret != pc.secret) {
+        if (links.pc(pc.id)?.secret != pc.secret) {
             timeline.update(id) { it.copy(state = EntryState.Failed, detail = "Pairing changed while this was sent. Send it again.") }
             return
         }
-        connector.forgotten(pc)
+        links.forgotten(pc)
         val reason = "${pc.name} no longer knows this phone."
         for (send in outgoing.pending.filter { it.pcId == pc.id }) {
             outgoing.remove(send.id)
             timeline.update(send.id) { it.copy(state = EntryState.Failed, detail = reason) }
         }
         timeline.update(id) { it.copy(state = EntryState.Failed, detail = reason) }
-    }
-
-    private fun openCopy(file: File, offset: Long): InputStream {
-        val input = file.inputStream()
-        if (offset > 0) input.channel.position(offset)
-        return input
     }
 
     private suspend fun gallery(pc: Pc) {
@@ -278,19 +286,18 @@ class Sender(
         fun paused(detail: String) = timeline.update(id) { it.copy(state = EntryState.Paused, detail = detail) }
         try {
             val all = withContext(Dispatchers.IO) { assets.list() }
-            var reached = connector.awaitReachable(pc) ?: return galleryForgotten(pc, id)
+            var reached = links.awaitReachable(pc) ?: return galleryForgotten(pc, id)
             var todo: List<Asset>
             while (true) {
                 try {
-                    val missing = reached.client.missingIds(all.map { it.sourceId }).toSet()
+                    val missing = withSession(pc) { session -> all.map { it.sourceId }.chunked(GALLERY_BATCH).flatMap { session.galleryMissing(it) } }.toSet()
                     todo = all.filter { it.sourceId in missing }
                     break
-                } catch (e: LinkException) {
-                    if (e.status == 401) return galleryForgotten(pc, id)
-                    throw e
-                } catch (e: IOException) {
+                } catch (e: SendFailure) {
+                    if (e is SendFailure.Refused && e.status.toInt() == 401) return galleryForgotten(pc, id)
+                    if (e !is SendFailure.Network) throw e.toException()
                     paused("Waiting for ${pc.name}")
-                    reached = connector.awaitReachable(pc) ?: return galleryForgotten(pc, id)
+                    reached = links.awaitReachable(pc) ?: return galleryForgotten(pc, id)
                 }
             }
             val totalBytes = todo.sumOf { it.size }
@@ -301,45 +308,51 @@ class Sender(
                 it.copy(state = EntryState.Active, detail = "", count = sentCount, totalCount = all.size, bytes = 0, totalBytes = totalBytes)
             }
             for (asset in todo) {
-                // Read before anything goes over the network: a photo deleted or no longer allowed is skipped, not retried.
-                val request = try {
-                    ItemRequest(
-                        "file", name = asset.name, size = asset.size, mime = asset.mime,
-                        modified = Instant.ofEpochMilli(asset.modifiedMs).toString(), sourceId = asset.sourceId,
-                        sha256 = withContext(Dispatchers.IO) { sha256Hex { offset -> open(asset.uri, offset) } },
-                    )
+                // Made readable before anything goes over the network: a photo deleted or no longer allowed is skipped, not retried.
+                val local = try {
+                    withContext(Dispatchers.IO) { library.open(asset) }
                 } catch (e: IOException) {
-                    null
+                    failed++
+                    continue
                 } catch (e: SecurityException) {
-                    null
-                }
-                if (request == null) {
                     failed++
                     continue
                 }
-                var done = false
-                while (!done) {
-                    try {
-                        var lastReport = 0L
-                        Uploader(refresher(pc, reached.client)).sendFile(request, { offset -> open(asset.uri, offset) }) { sent ->
-                            val now = System.nanoTime()
-                            if (now - lastReport > 250_000_000L) {
-                                lastReport = now
-                                report(id, pc, reached.link, sentCount, all.size, sentBytes + sent, totalBytes)
+                try {
+                    var done = false
+                    while (!done) {
+                        try {
+                            var lastReport = 0L
+                            val options = SendFileOptions(asset.sourceId, asset.modifiedMs, null, false, asset.mime)
+                            withSession(pc) { session ->
+                                session.sendFile(local.file.path, options, Bytes { sent ->
+                                    val now = System.nanoTime()
+                                    if (now - lastReport > 250_000_000L) {
+                                        lastReport = now
+                                        report(id, pc, reached.link, sentCount, all.size, sentBytes + sent, totalBytes)
+                                    }
+                                }.asProgress())
+                            }
+                            done = true
+                        } catch (e: SendFailure) {
+                            when {
+                                e is SendFailure.Refused && e.status.toInt() == 401 -> return galleryForgotten(pc, id)
+                                e is SendFailure.DiskFull -> return failGallery(id, e.reason)
+                                e is SendFailure.Network -> {
+                                    paused("Waiting for ${pc.name}")
+                                    shown.value = SendProgress("Photos and videos", "Waiting for ${pc.name}", sentBytes, totalBytes)
+                                    reached = links.awaitReachable(pc) ?: return galleryForgotten(pc, id)
+                                    timeline.update(id) { it.copy(state = EntryState.Active, detail = "") }
+                                }
+                                else -> {
+                                    failed++
+                                    done = true
+                                }
                             }
                         }
-                        done = true
-                    } catch (e: IOException) {
-                        paused("Waiting for ${pc.name}")
-                        shown.value = SendProgress("Photos and videos", "Waiting for ${pc.name}", sentBytes, totalBytes)
-                        reached = connector.awaitReachable(pc) ?: return galleryForgotten(pc, id)
-                        timeline.update(id) { it.copy(state = EntryState.Active, detail = "") }
-                    } catch (e: LinkException) {
-                        if (e.status == 401) return galleryForgotten(pc, id)
-                        if (e.code == "diskFull") return failGallery(id, e.message.orEmpty())
-                        failed++
-                        done = true
                     }
+                } finally {
+                    local.close()
                 }
                 sentBytes += asset.size
                 sentCount++
@@ -371,7 +384,7 @@ class Sender(
 
     /** The run stops at once and the PC leaves the list, instead of every photo being posted to be refused. */
     private fun galleryForgotten(pc: Pc, id: String) {
-        if (connector.pc(pc.id) != null) forgottenBy(pc, id) else failGallery(id, "${pc.name} no longer knows this phone.")
+        if (links.pc(pc.id) != null) forgottenBy(pc, id) else failGallery(id, "${pc.name} no longer knows this phone.")
     }
 
     private fun failGallery(id: String, reason: String) {
@@ -391,18 +404,5 @@ class Sender(
         }
         if (size < 0) size = context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: 0
         return Meta(name, size, context.contentResolver.getType(uri), null)
-    }
-
-    private fun open(uri: Uri, offset: Long): InputStream {
-        val input = ParcelFileDescriptor.AutoCloseInputStream(context.contentResolver.openFileDescriptor(uri, "r") ?: throw IOException("Cannot open $uri"))
-        if (offset > 0) {
-            try {
-                input.channel.position(offset)
-            } catch (e: IOException) {
-                var left = offset
-                while (left > 0) left -= input.skip(left).also { if (it <= 0) throw IOException("Cannot skip in $uri") }
-            }
-        }
-        return input
     }
 }

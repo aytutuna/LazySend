@@ -4,11 +4,9 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.ByteArrayInputStream
 import java.io.File
-import java.net.Socket
 import java.security.KeyPair
 import java.security.KeyStore
 import java.security.KeyPairGenerator
-import java.security.Principal
 import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.Signature
@@ -19,10 +17,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
-import javax.net.ssl.KeyManager
-import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLEngine
-import javax.net.ssl.X509ExtendedKeyManager
+import uniffi.lazy_link_ffi.SendFailure
+import uniffi.lazy_link_ffi.SendIdentity
+import uniffi.lazy_link_ffi.SendSigner
 
 /** The key phones pin: a P-256 key that never leaves the Android Keystore, with a self-signed certificate renewed on the same key. */
 class HostIdentity(
@@ -51,19 +48,21 @@ class HostIdentity(
         return fresh
     }
 
-    fun sslContext(): SSLContext {
-        val chain = arrayOf(certificate())
-        return SSLContext.getInstance("TLS").apply { init(arrayOf<KeyManager>(OneKey(privateKey, chain)), null, null) }
-    }
-
-    private class OneKey(private val key: PrivateKey, private val chain: Array<X509Certificate>) : X509ExtendedKeyManager() {
-        override fun getServerAliases(keyType: String?, issuers: Array<Principal>?) = arrayOf(ALIAS)
-        override fun chooseServerAlias(keyType: String?, issuers: Array<Principal>?, socket: Socket?) = ALIAS
-        override fun chooseEngineServerAlias(keyType: String?, issuers: Array<Principal>?, engine: SSLEngine?) = ALIAS
-        override fun getPrivateKey(alias: String?) = key.takeIf { alias == ALIAS }
-        override fun getCertificateChain(alias: String?) = chain.takeIf { alias == ALIAS }
-        override fun getClientAliases(keyType: String?, issuers: Array<Principal>?): Array<String>? = null
-        override fun chooseClientAlias(keyType: Array<String>?, issuers: Array<Principal>?, socket: Socket?): String? = null
+    /**
+     * The identity the Rust core serves: this certificate, signed for by the Keystore key through [KeystoreSigner], so the
+     * fingerprint the guests pinned stays the same. A key that is gone is found here and not at the first handshake.
+     */
+    fun sendIdentity(): SendIdentity {
+        val signer = KeystoreSigner(privateKey)
+        val certificate = certificate()
+        val probe = ByteArray(32).also { random.nextBytes(it) }
+        val checked = Signature.getInstance("SHA256withECDSA").run {
+            initVerify(certificate.publicKey)
+            update(probe)
+            verify(signer.sign(probe))
+        }
+        check(checked) { "The phone link key does not belong to its certificate." }
+        return SendIdentity.fromSigner(certificate.encoded, signer)
     }
 
     companion object {
@@ -83,6 +82,19 @@ class HostIdentity(
             }
             return KeyPair(store.getCertificate(ALIAS).publicKey, store.getKey(ALIAS, null) as PrivateKey)
         }
+    }
+}
+
+/** Signs for the Keystore key, which the core never holds: ECDSA on P-256 over the SHA-256 of the message, DER encoded. */
+class KeystoreSigner(private val key: PrivateKey) : SendSigner {
+    override fun sign(message: ByteArray): ByteArray = try {
+        Signature.getInstance("SHA256withECDSA").run {
+            initSign(key)
+            update(message)
+            sign()
+        }
+    } catch (e: java.security.GeneralSecurityException) {
+        throw SendFailure.Invalid(e.message.orEmpty())
     }
 }
 

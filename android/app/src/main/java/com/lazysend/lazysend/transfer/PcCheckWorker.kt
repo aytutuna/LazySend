@@ -4,19 +4,22 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.lazysend.lazysend.LazySendApp
-import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import uniffi.lazy_link_ffi.SendFailure
 
 /** Now and then, when a PC can be reached, takes what it has queued for this phone. */
 class PcCheckWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val graph = (applicationContext as LazySendApp).graph
         for (pc in graph.pcs.pcs.value) {
-            val reached = graph.connector.connect(pc) as? Reach.Reached ?: continue
+            if (graph.links.connect(pc) !is Reach.Reached) continue
             try {
-                graph.receiver.collect(pc, reached.client, wait = 0)
-            } catch (e: IOException) {
-                graph.connector.lost(pc.id)
-            } catch (e: com.lazysend.lazysend.link.LinkException) {
+                graph.receiver.collect(pc, wait = 0)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SendFailure) {
+                if (e is SendFailure.Network) graph.links.lost(pc.id)
+            } catch (e: Exception) {
                 // This PC will be tried again at the next check.
             }
         }

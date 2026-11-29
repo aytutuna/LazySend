@@ -28,9 +28,9 @@ fun libraryOf(count: Int, taken: Long = 1_615_809_600_000, sizes: Map<Int, Long>
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class GalleryFeedTest {
-    private val dir = File.createTempFile("feed", "").also { it.delete(); it.mkdirs() }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val guest = "phone-0001"
+    private val dir = File.createTempFile("feed", "").also { it.delete(); it.mkdirs() }
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val opened = AtomicInteger()
     private var library = libraryOf(50)
     private var free = Long.MAX_VALUE
@@ -39,12 +39,18 @@ class GalleryFeedTest {
     private var readMs = 0L
     private var photosAllowed = true
     private var hosting = true
+    private val core = FakeHost(guest)
     private var outbox = newOutbox()
     private var feed = newFeed()
 
     private val outgoing get() = File(dir, "outgoing")
 
-    private fun newOutbox() = Outbox(File(dir, "outbox.json"), outgoing, freeSpace = { free })
+    private fun newOutbox() = Outbox(outgoing, freeSpace = { free }).also { it.attach(core) }
+
+    private fun Outbox.acknowledge(deviceId: String, id: String) {
+        core.acknowledge(deviceId, id)
+        poll()
+    }
 
     private fun newFeed() = GalleryFeed(
         outbox, GalleryIndex(File(dir, "feed-index")), File(dir, "feeds.json"), scope, { Thread.sleep(readMs); library.takeIf { photosAllowed } },
@@ -64,6 +70,9 @@ class GalleryFeedTest {
 
     // What a restart does: the same files, new objects.
     private fun restart() {
+        // The old process is gone, and so is whatever its feed was doing.
+        scope.cancel()
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         outbox = newOutbox()
         feed = newFeed()
     }
@@ -267,20 +276,6 @@ class GalleryFeedTest {
         feed.resume().join()
         assertNull(feed.progress.value[guest]?.wait)
         assertEquals(20, queued().size)
-    }
-
-    @Test
-    fun stopLeavesTheItemBeingDownloadedAndTheGuestAcknowledgesItAsUsual() = runBlocking {
-        feed.start(guest).join()
-        val busy = queued()[3]
-        outbox.beginServing(busy.id)
-        feed.stop(guest)
-        assertEquals(listOf(busy.id), queued().map { it.id })
-        assertEquals(1, copies())
-        outbox.endServing(busy.id)
-        outbox.acknowledge(guest, busy.id)
-        assertEquals(0, copies())
-        assertNull(feed.progress.value[guest])
     }
 
     @Test

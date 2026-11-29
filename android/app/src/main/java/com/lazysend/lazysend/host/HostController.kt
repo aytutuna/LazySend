@@ -8,13 +8,14 @@ import com.lazysend.lazysend.data.EntryKind
 import com.lazysend.lazysend.data.EntryState
 import com.lazysend.lazysend.data.Timeline
 import com.lazysend.lazysend.data.TimelineEntry
+import com.lazysend.lazysend.link.AndroidPlatform
 import com.lazysend.lazysend.link.DEFAULT_PORT
 import com.lazysend.lazysend.transfer.Asset
 import com.lazysend.lazysend.transfer.ClipContent
+import com.lazysend.lazysend.transfer.ReceivedPublisher
+import com.lazysend.lazysend.transfer.Subnet
 import com.lazysend.lazysend.transfer.clipContent
 import com.lazysend.lazysend.transfer.receivedKind
-import com.lazysend.lazysend.transfer.ReceivedFiles
-import com.lazysend.lazysend.transfer.Subnet
 import java.io.File
 import java.io.InputStream
 import kotlinx.coroutines.CancellationException
@@ -32,7 +33,16 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import uniffi.lazy_link_ffi.SendDevice
+import uniffi.lazy_link_ffi.SendFailure
+import uniffi.lazy_link_ffi.SendHost
+import uniffi.lazy_link_ffi.SendHostEvents
+import uniffi.lazy_link_ffi.SendHostSettings
+import uniffi.lazy_link_ffi.SendReceivedFile
+import uniffi.lazy_link_ffi.SendReceivedText
 
 /** What the Receive screen shows of the pairing window open now. */
 data class PairingInfo(val link: String, val shortCode: String, val matchDigits: String, val checkDigits: String, val expires: Long, val closed: Boolean = false)
@@ -46,17 +56,22 @@ data class ReceiveState(
     val error: String? = null,
 )
 
+/** A pairing code is good for this long, as the core counts it. */
+const val PAIRING_LIFETIME_MS = 5 * 60 * 1000L
+
 /**
- * Runs this phone as a host: the server while the Receive screen is open or a guest is paired, restarted with back-off when it
- * fails, the pairing window, the announcement on the network and the timeline entries for what arrives. Stopping is the
- * person's choice; leaving the Receive screen only stops it while no guest is paired.
+ * Runs this phone as a host on the Rust link core: the server while the Receive screen is open or a guest is paired, the pairing
+ * window, the announcement on the network and the timeline entries for what arrives. The core keeps the guests, what they sent and
+ * what waits for them; this keeps what only Android does: the Keystore key, Nsd, the media store and the notifications. Stopping is
+ * the person's choice; leaving the Receive screen only stops it while no guest is paired.
  */
 class HostController(
-    root: File,
-    files: ReceivedFiles,
+    private val root: File,
+    private val staging: File,
+    private val publisher: ReceivedPublisher,
     private val timeline: Timeline,
-    hostId: () -> String,
-    hostName: () -> String,
+    private val hostId: () -> String,
+    private val hostName: () -> String,
     freeSpace: () -> Long,
     private val identity: () -> HostIdentity,
     private val networks: HostNetworks = HostNetworks(),
@@ -68,13 +83,29 @@ class HostController(
     assets: () -> List<Asset>? = { null },
     openAsset: (Asset) -> InputStream = { throw java.io.IOException("No library.") },
     private val onClip: (ClipContent, String) -> Unit = { _, _ -> },
+    private val discard: (String) -> Unit = {},
 ) {
     private val shown = MutableStateFlow(ReceiveState())
-    val core = HostCore(root, files, hostId, hostName, freeSpace, clock, assets, openAsset, scope) { shown.value.running }
+    private val rustDir = File(root, "rust")
+    private val platform = AndroidPlatform(networks, freeSpace)
+    private val question = MutableStateFlow<Approval?>(null)
+    private val guests: GuestList
+    private val outbox = Outbox(File(root, "outgoing-copies"), freeSpace)
+    private val feed = GalleryFeed(outbox, GalleryIndex(File(root, "feed-index")), File(root, "feeds.json"), scope, assets, openAsset) { shown.value.running }
+    val core: HostCore
+
     private val fingerprintFile = File(root, "fingerprint.txt")
     private val hostingFile = File(root, "hosting")
+    private val opening = Mutex()
     private val loaded = CompletableDeferred<Unit>()
     private var supervisor: Job? = null
+
+    @Volatile
+    private var host: SendHost? = null
+
+    @Volatile
+    private var key: HostIdentity? = null
+
     @Volatile
     private var screenOpen = false
 
@@ -82,10 +113,11 @@ class HostController(
     private var paused = false
 
     @Volatile
-    private var key: HostIdentity? = null
+    private var pairingExpires = 0L
 
+    // A code that is gone before it ran out was used or closed by too many wrong tries; the first starts the next, the second waits for the person.
     @Volatile
-    internal var currentServer: HostServer? = null
+    private var pairedSinceOpen = false
 
     val state: StateFlow<ReceiveState> get() = shown
 
@@ -93,32 +125,20 @@ class HostController(
     private val wanted = MutableStateFlow(false)
     private var retiring: Job? = null
 
-    /** Hosting is wanted and a guest is paired, so something has to keep this process alive. */
-    val keepAlive: StateFlow<Boolean> =
-        combine(wanted, core.guests.guests) { w, g -> w && g.isNotEmpty() }.stateIn(scope, SharingStarted.Eagerly, false)
-
     init {
-        core.inbox.onBegun = { file -> if (file.sourceId == null) begun(file) }
-        core.inbox.onProgress = { file, bytes -> if (file.sourceId == null) timeline.update("in-${file.id}") { it.copy(bytes = bytes) } }
-        core.inbox.onFinished = ::finished
-        core.inbox.onClip = { file -> onClip(ClipContent.Saved(file.uri, file.mime, file.name), file.deviceName) }
-        core.router.onText = { guest, kind, text, clip ->
-            val id = newId()
-            timeline.add(
-                TimelineEntry(id, clock(), Direction.Received, receivedKind(kind, text), guest.name, text, state = EntryState.Done, clip = clip),
-            )
-            notifyReceived(id.hashCode(), guest.name, text)
-            if (clip) clipContent(receivedKind(kind, text), text, null, null)?.let { onClip(it, guest.name) }
-        }
-        core.router.onAcknowledged = { item ->
+        HostMigration.toRust(root, rustDir, hostId(), discard)
+        guests = GuestList(HostMigration.guestsIn(rustDir))
+        core = HostCore(guests, question, feed)
+        outbox.addListener { item ->
             timeline.update("out-${item.id}") { it.copy(state = EntryState.Done, detail = "", bytes = it.totalBytes) }
             timeline.save()
         }
-        core.onGuestRemoved = { if (core.guests.guests.value.isEmpty() && !screenOpen) stop() }
-        core.router.addresses = { networks.pairingAddresses() }
+        feed.reconcile(guests.guests.value.map { it.id }.toSet())
         scope.launch(Dispatchers.IO) {
             try {
-                core.load()
+                openCore()
+            } catch (e: Exception) {
+                // start() opens it again, and says why when that fails too.
             } finally {
                 loaded.complete(Unit)
             }
@@ -126,17 +146,43 @@ class HostController(
         scope.launch {
             // A guest pairing while the screen is open is a person to wait on; the window refreshes with the network.
             while (isActive) {
-                val session = core.pairing.value
-                if (paused && core.guests.guests.value.isEmpty() && (session == null || session.stateAt(clock()) != SessionState.Open)) {
+                if (paused && guests.guests.value.isEmpty() && pairingOver()) {
                     // The person is away and the code has run out: nothing is left to wait for.
                     stop()
-                } else if (screenOpen && !paused && shown.value.running) {
-                    if ((session == null || session.stateAt(clock()) in listOf(SessionState.Used, SessionState.Expired)) && core.approval.value == null) core.openPairing()
-                    publish()
                 }
                 delay(2000)
             }
         }
+    }
+
+    /** Hosting is wanted and a guest is paired, so something has to keep this process alive. */
+    val keepAlive: StateFlow<Boolean> =
+        combine(wanted, guests.guests) { w, g -> w && g.isNotEmpty() }.stateIn(scope, SharingStarted.Eagerly, false)
+
+    private fun pairingOver(): Boolean = clock() >= pairingExpires || host?.currentPairing(networks.pairingAddresses()) == null
+
+    // The core opens once; it reads its files and checks the key, and does not listen until start().
+    private suspend fun openCore(): SendHost = opening.withLock {
+        host?.let { return it }
+        val key = identity().also { this.key = it }
+        val opened = SendHost.open(SendHostSettings(rustDir.path, staging.path, hostName()), key.sendIdentity(), platform, Events())
+        // A key that changed (a restore on another phone, where the Keystore key did not come along) is no key any guest pinned.
+        val fingerprint = hex(key.fingerprint)
+        val kept = runCatching { fingerprintFile.readText().trim() }.getOrNull()
+        if (kept != fingerprint) {
+            opened.devices().forEach { opened.removeDevice(it.id) }
+            fingerprintFile.writeAtomically(fingerprint)
+        }
+        outbox.attach(opened)
+        guests.set(opened.devices().map { it.toGuest() })
+        host = opened
+        withContext(Dispatchers.IO) { sweep() }
+        opened
+    }
+
+    /** Files the core completed in an earlier run that were not placed in the media store. */
+    private fun sweep() {
+        for (file in publisher.pending()) place(null, file, publisher.isGallery(file), false)
     }
 
     /** The Receive screen opened: listens, and shows a code. */
@@ -152,22 +198,44 @@ class HostController(
 
     // A screen that comes back, a rotation included, finds the code it left rather than a new one.
     private fun ensurePairing() {
-        if (core.pairing.value?.stateAt(clock()) != SessionState.Open) core.openPairing()
+        val current = host ?: return
+        if (current.currentPairing(networks.pairingAddresses()) == null) openPairing()
+    }
+
+    private fun openPairing() {
+        val current = host ?: return
+        try {
+            current.openPairing(networks.pairingAddresses())
+            pairingExpires = clock() + PAIRING_LIFETIME_MS
+            pairedSinceOpen = false
+        } catch (e: SendFailure) {
+            // No address to be reached on: the screen says so, and the next refresh tries again.
+        }
     }
 
     /** The app went out of view with the Receive screen open: the code stays good until it runs out, and only what waits is declined. */
     fun pause() {
         paused = true
-        core.declinePending()
+        declinePending()
     }
 
     /** The person left the Receive screen: no code is shown and what waits for an answer is declined. */
     fun leave() {
         screenOpen = false
         paused = false
-        core.closePairing()
+        closePairing()
         shown.value = shown.value.copy(pairing = null)
-        if (core.guests.guests.value.isEmpty()) stop()
+        if (guests.guests.value.isEmpty()) stop()
+    }
+
+    private fun closePairing() {
+        host?.closePairing()
+        declinePending()
+    }
+
+    /** The person left or the host stopped without answering: what waits is declined. */
+    private fun declinePending() {
+        question.value?.respond(false)
     }
 
     /** The person stopped receiving, or there is nobody left to receive for. */
@@ -178,26 +246,26 @@ class HostController(
 
     /** Starts hosting again when it was wanted and a guest is paired; called while the app is in front, since only then may a service start. */
     fun resumeIfWanted() {
-        if (hostingFile.exists() && core.guests.guests.value.isNotEmpty()) start()
+        if (hostingFile.exists() && guests.guests.value.isNotEmpty()) start()
     }
 
     private fun halt(forget: Boolean) {
         screenOpen = false
         paused = false
-        core.closePairing()
+        closePairing()
         if (forget) hostingFile.delete()
         wanted.value = false
-        core.feed.refresh()
+        feed.refresh()
         supervisor?.cancel()
         retiring = supervisor
         supervisor = null
     }
 
     fun answer(allow: Boolean) {
-        core.approval.value?.respond(allow)
+        question.value?.respond(allow)
     }
 
-    /** Starts the server unless it is up; keeps it up until [stop], with a longer wait after each failure. */
+    /** Starts the server unless it is up; keeps it up until [stop], with a longer wait after each failure to start. */
     @Synchronized
     fun start() {
         if (supervisor?.isActive == true) return
@@ -210,9 +278,9 @@ class HostController(
             loaded.await()
             var wait = 1000L
             while (isActive) {
-                val failed = CompletableDeferred<Throwable>()
-                val server = try {
-                    launchServer(failed)
+                val running = try {
+                    val core = openCore()
+                    core to core.start(preferredPort.toUShort()).toInt()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -222,82 +290,77 @@ class HostController(
                     continue
                 }
                 wait = 1000L
-                core.feed.resume()
-                try {
-                    failed.await()
-                } finally {
-                    withContext(NonCancellable) {
-                        advertiser?.unregister()
-                        currentServer = null
-                        server.stop()
-                        shown.value = ReceiveState(error = if (failed.isCompleted) "The connection ended. Starting again." else null)
-                    }
-                }
-                delay(wait)
-                wait = minOf(wait * 2, 30_000L)
+                serve(running.first, running.second)
             }
         }
     }
 
-    private suspend fun launchServer(failed: CompletableDeferred<Throwable>): HostServer {
-        val key = identity().also { this.key = it }
-        val fingerprint = hex(key.fingerprint)
-        // A key that changed (a restore on another phone, where the Keystore key did not come along) is no key any guest pinned.
-        val kept = runCatching { fingerprintFile.readText().trim() }.getOrNull()
-        if (kept != fingerprint) {
-            if (core.guests.guests.value.isNotEmpty()) core.forgetEveryone()
-            fingerprintFile.writeAtomically(fingerprint)
+    // Listens until the run is cancelled; the core keeps serving by itself, so this announces it and keeps the screen and the queue up to date.
+    private suspend fun serve(core: SendHost, port: Int) {
+        try {
+            advertiser?.register(port, core.hostId(), hostName())
+            shown.value = ReceiveState(running = true, port = port)
+            feed.resume()
+            if (screenOpen) ensurePairing()
+            publish()
+            while (true) {
+                withContext(Dispatchers.IO) { tick(core) }
+                delay(1000)
+            }
+        } finally {
+            withContext(NonCancellable) {
+                advertiser?.unregister()
+                core.stop()
+                shown.value = ReceiveState()
+            }
         }
-        core.router.fingerprint = { key.fingerprint }
-        val server = HostServer(key.sslContext(), core.router, core.limiter, networks, clock)
-        server.onFailed = { failed.complete(it) }
-        val port = server.start(preferredPort)
-        currentServer = server
-        advertiser?.register(port, core.hostId(), core.hostName())
-        shown.value = ReceiveState(running = true, port = port)
-        if (screenOpen) {
-            ensurePairing()
+    }
+
+    private var ticks = 0
+
+    private fun tick(core: SendHost) {
+        outbox.poll()
+        if (++ticks % 2 != 0) return
+        if (screenOpen && !paused) {
+            val offer = core.currentPairing(networks.pairingAddresses())
+            // A code that is gone: used (a guest paired) or run out starts the next one; closed by wrong tries waits for the person.
+            if (offer == null && question.value == null && (pairedSinceOpen || clock() >= pairingExpires)) openPairing()
             publish()
         }
-        return server
     }
 
     private fun publish() {
         val current = shown.value
-        if (!current.running) return
+        val core = host
+        if (!current.running || core == null) return
         val addresses = networks.pairingAddresses()
         val label = networks.subnets().firstOrNull { it.address.hostAddress?.substringBefore('%') == addresses.firstOrNull() }
             ?.let { Subnet(it.name, 0, 0).kind().label }
-        val session = core.pairing.value
-        val key = key ?: return
-        val pairing = session?.takeIf { screenOpen }?.let {
-            PairingInfo(
-                pairingLink(core.hostId(), core.hostName(), key.fingerprint, addresses, current.port, it.tokenText),
-                it.shortCodeText,
-                Fingerprint.spaced(Fingerprint.matchCode(key.fingerprint, it.shortCode)),
-                Fingerprint.spaced(Fingerprint.checkCode(key.fingerprint)),
-                it.expires,
-                it.stateAt(clock()) == SessionState.Closed,
-            )
+        val offer = if (screenOpen) core.currentPairing(addresses) else null
+        val pairing = when {
+            !screenOpen -> null
+            offer != null -> PairingInfo(offer.link, "${offer.shortCode.take(4)}-${offer.shortCode.drop(4)}", offer.matchCode, offer.checkCode, pairingExpires)
+            question.value == null && !pairedSinceOpen && clock() < pairingExpires -> PairingInfo("", "", "", "", pairingExpires, closed = true)
+            else -> null
         }
         shown.value = current.copy(link = label, pairing = pairing)
     }
 
     /** The code was closed by too many wrong tries; the person asks for another. */
     fun newCode() {
-        core.openPairing()
+        openPairing()
         publish()
     }
 
-    fun removeGuest(id: String) {
-        core.removeGuest(id)
+    suspend fun removeGuest(id: String) {
+        openCore().removeDevice(id)
     }
 
     /** Queues text for a guest; a lone http or https address goes as a link. Returns why it was refused, or null. */
     fun queueText(guest: Guest, text: String, clip: Boolean = false): String? {
         val trimmed = text.trim()
         return try {
-            val item = if (isAcceptableUrl(trimmed) && ' ' !in trimmed) core.outbox.queueLink(guest.id, trimmed, clip) else core.outbox.queueText(guest.id, text, clip)
+            val item = if (isAcceptableUrl(trimmed) && ' ' !in trimmed) outbox.queueLink(guest.id, trimmed, clip) else outbox.queueText(guest.id, text, clip)
             queued(guest, item, if (item.kind == "link") EntryKind.Link else EntryKind.Text, item.url ?: item.text.orEmpty())
             null
         } catch (e: IllegalArgumentException) {
@@ -319,7 +382,7 @@ class HostController(
                         if (!it.isNull(1)) size = it.getLong(1)
                     }
                 }
-                val item = core.outbox.queueFile(guest.id, name, resolver.getType(uri), size, clip = clip) { resolver.openInputStream(uri) ?: throw java.io.IOException("Cannot open $uri") }
+                val item = outbox.queueFile(guest.id, name, resolver.getType(uri), size, clip = clip) { resolver.openInputStream(uri) ?: throw java.io.IOException("Cannot open $uri") }
                 queued(guest, item, EntryKind.File, item.name.orEmpty())
             } catch (e: Exception) {
                 // One file that cannot be read must not stop the ones behind it.
@@ -341,32 +404,91 @@ class HostController(
         timeline.save()
     }
 
-    private fun begun(file: IncomingFile) {
-        timeline.add(
-            TimelineEntry(
-                "in-${file.id}", clock(), Direction.Received, EntryKind.File, file.deviceName, file.name,
-                state = EntryState.Active, totalBytes = file.size, mime = file.mime, clip = file.clip,
-            ),
-        )
-    }
-
-    private fun finished(file: IncomingFile) {
-        if (file.sourceId != null) {
+    // The files a guest sent are placed in the media store, and the timeline hears of each when it is there.
+    private fun place(deviceName: String?, file: File, gallery: Boolean, clip: Boolean, deviceId: String? = null) {
+        // A file found in staging without its event is named for the folder the core made for the device.
+        val from = deviceName ?: file.relativeTo(staging).invariantSeparatorsPath.substringBefore('/')
+        val published = try {
+            publisher.publish(file, gallery) ?: return
+        } catch (e: Exception) {
+            timeline.add(
+                TimelineEntry(
+                    "in-${newId()}", clock(), Direction.Received, EntryKind.File, from, file.name,
+                    state = EntryState.Failed, detail = e.message.orEmpty(),
+                ),
+            )
+            timeline.save()
+            return
+        }
+        if (published.duplicate) return
+        if (gallery) {
             // A gallery is thousands of files: one entry counts them.
-            val id = galleryId(file.deviceId)
+            val id = "gallery-in-${deviceId ?: from}"
             val before = timeline.get(id)
             timeline.add(
                 TimelineEntry(
-                    id, clock(), Direction.Received, EntryKind.Gallery, file.deviceName, "Photos and videos", state = EntryState.Done,
-                    count = (before?.count ?: 0) + 1, bytes = (before?.bytes ?: 0) + file.size,
+                    id, clock(), Direction.Received, EntryKind.Gallery, from, "Photos and videos", state = EntryState.Done,
+                    count = (before?.count ?: 0) + 1, bytes = (before?.bytes ?: 0) + published.size,
                 ),
             )
         } else {
-            timeline.update("in-${file.id}") { it.copy(state = EntryState.Done, bytes = file.size, uri = file.uri, clip = file.clips()) }
-            notifyReceived(file.id.hashCode(), file.deviceName, file.name)
+            timeline.add(
+                TimelineEntry(
+                    "in-${newId()}", clock(), Direction.Received, EntryKind.File, from, published.name, state = EntryState.Done,
+                    bytes = published.size, totalBytes = published.size, uri = published.uri, mime = published.mime, clip = clip,
+                ),
+            )
+            notifyReceived(published.name.hashCode(), from, published.name)
+            if (clip) clipContent(EntryKind.File, published.name, published.uri, published.mime)?.let { onClip(it, from) }
         }
         timeline.save()
     }
 
-    private fun galleryId(guestId: String) = "gallery-in-$guestId"
+    private inner class Events : SendHostEvents {
+        override suspend fun approvePairing(guestId: String, guestName: String, platform: String, matchCode: String): Boolean {
+            pairedSinceOpen = true
+            val asked = Approval(cleanName(guestName).ifEmpty { "Phone" }, cleanName(platform), matchCode, guestId)
+            question.value = asked
+            try {
+                return asked.answer.await()
+            } finally {
+                // Declined, answered, timed out or hung up on: the prompt goes either way.
+                asked.respond(false)
+                question.compareAndSet(asked, null)
+            }
+        }
+
+        override fun approvalSettled(guestId: String) {
+            question.value?.takeIf { it.guestId == guestId }?.respond(false)
+        }
+
+        override fun devicePaired(device: SendDevice) {
+            pairedSinceOpen = true
+            guests.put(device.toGuest())
+        }
+
+        override fun deviceRemoved(device: SendDevice) {
+            guests.remove(device.id)
+            // The core is mid-call here, so what talks to it again runs on its own thread.
+            scope.launch(Dispatchers.IO) {
+                feed.forget(device.id)
+                outbox.clear(device.id)
+                if (guests.guests.value.isEmpty() && !screenOpen) stop()
+            }
+        }
+
+        override fun textReceived(item: SendReceivedText) {
+            val body = item.text ?: item.url ?: return
+            val kind = receivedKind(item.kind, body)
+            val id = newId()
+            timeline.add(TimelineEntry(id, clock(), Direction.Received, kind, item.deviceName, body, state = EntryState.Done, clip = item.clip))
+            notifyReceived(id.hashCode(), item.deviceName, body)
+            if (item.clip) clipContent(kind, body, null, null)?.let { onClip(it, item.deviceName) }
+        }
+
+        override fun fileReceived(file: SendReceivedFile) {
+            val staged = File(file.path)
+            scope.launch(Dispatchers.IO) { place(file.deviceName, staged, file.sourceId != null, file.clip, file.deviceId) }
+        }
+    }
 }

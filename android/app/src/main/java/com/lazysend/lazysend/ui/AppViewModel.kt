@@ -17,7 +17,8 @@ import com.lazysend.lazysend.data.Direction
 import com.lazysend.lazysend.data.Pc
 import com.lazysend.lazysend.host.Approval
 import com.lazysend.lazysend.host.Guest
-import com.lazysend.lazysend.link.LinkException
+import com.lazysend.lazysend.host.pairingLink
+import com.lazysend.lazysend.link.toException
 import com.lazysend.lazysend.link.PairingCode
 import com.lazysend.lazysend.link.PairingCodeException
 import com.lazysend.lazysend.transfer.galleryPcOf
@@ -39,6 +40,7 @@ import com.lazysend.lazysend.transfer.pasted
 import com.lazysend.lazysend.transfer.photoName
 import com.lazysend.lazysend.transfer.scanName
 import java.io.File
+import uniffi.lazy_link_ffi.SendFailure
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -86,7 +88,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     val state: StateFlow<MainState> = combine(
         combine(graph.pcs.pcs, graph.host.core.guests.guests, graph.host.core.feed.progress) { pcs, guests, feeds -> Triple(pcs, guests, feeds) },
-        graph.timeline.entries, graph.connector.current, selected, combine(photoAccess, graph.settings.photoFormat) { access, format -> access to format },
+        graph.timeline.entries, graph.links.current, selected, combine(photoAccess, graph.settings.photoFormat) { access, format -> access to format },
     ) { (pcs, guests, feeds), entries, links, pick, (access, format) ->
         val rows = pcs.map { PcRow(it.id, it.name, links[it.id]?.label) } + guests.map { PcRow(GUEST + it.id, it.name, null, guest = true) }
         val chosen = pick?.takeIf { id -> rows.any { it.id == id } } ?: rows.firstOrNull()?.id
@@ -354,7 +356,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Sends what was kept because it did not get through, now and each time a computer with such a send comes within reach. */
     suspend fun resendKept() {
         val context = getApplication<Application>()
-        graph.connector.current.map { it.keys }.distinctUntilChanged().collect { reachable ->
+        graph.links.current.map { it.keys }.distinctUntilChanged().collect { reachable ->
             if (graph.sender.outgoing.pending.any { it.pcId in reachable }) SendService.sendPending(context)
         }
     }
@@ -416,20 +418,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             pair.value = PairUi.Waiting(code.checkCode)
             val addresses = (code.addresses + listOfNotNull(extraAddress)).distinct()
-            val reached = graph.connector.reachForPairing(addresses, code.port, code.pin)
-            if (reached == null) {
-                pair.value = PairUi.Failed(context.getString(R.string.pair_unreachable))
-                return@launch
-            }
+            // A debug build may add an address of its own, which the pairing link then carries.
+            val link = if (extraAddress == null) text.trim() else pairingLink(code.desktopId, code.name, code.pin, addresses, code.port, code.token)
             try {
-                val reply = reached.client.pair(code.token, graph.pcs.phoneId, Build.MODEL, BuildConfig.VERSION_NAME)
-                graph.pcs.put(Pc(code.desktopId, reply.desktopName, code.fingerprint, addresses, code.port, reply.deviceSecret, reached.host))
+                val record = graph.links.pair(link, Build.MODEL, BuildConfig.VERSION_NAME)
+                if (record.id != code.desktopId) {
+                    graph.links.forgetAt(Pc(record.id, record.name, code.fingerprint, addresses, code.port, record.secret))
+                    pair.value = PairUi.Failed(context.getString(R.string.pair_unreachable))
+                    return@launch
+                }
+                val name = record.name.ifBlank { code.name }
+                graph.pcs.put(Pc(code.desktopId, name, code.fingerprint, (listOfNotNull(record.lastAddress) + addresses + record.addresses).distinct().take(8), code.port, record.secret, record.lastAddress))
                 selected.value = code.desktopId
-                pair.value = PairUi.Paired(reply.desktopName)
-            } catch (e: LinkException) {
-                pair.value = PairUi.Failed(e.message.orEmpty())
-            } catch (e: IOException) {
+                pair.value = PairUi.Paired(name)
+            } catch (e: SendFailure.Network) {
                 pair.value = PairUi.Failed(context.getString(R.string.pair_unreachable))
+            } catch (e: SendFailure) {
+                pair.value = PairUi.Failed(e.toException().message.orEmpty())
             }
         }
     }
@@ -444,14 +449,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         graph.pcs.remove(id)
         viewModelScope.launch(Dispatchers.IO) {
             graph.receiver.forget(id)
-            val reached = graph.connector.connect(pc, search = false) as? com.lazysend.lazysend.transfer.Reach.Reached
-            try {
-                reached?.client?.forgetSelf()
-            } catch (e: IOException) {
-                // It will notice when this phone asks again and is turned away.
-            } catch (e: LinkException) {
-            }
-            graph.connector.lost(id)
+            graph.links.forgetAt(pc)
+            graph.links.lost(id)
         }
     }
 }

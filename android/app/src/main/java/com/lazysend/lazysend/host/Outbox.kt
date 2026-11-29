@@ -1,15 +1,14 @@
 package com.lazysend.lazysend.host
 
 import java.io.File
-import java.io.IOException
 import java.io.InputStream
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.Serializable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import uniffi.lazy_link_ffi.SendFailure
+import uniffi.lazy_link_ffi.SendHostInterface
+import uniffi.lazy_link_ffi.SendOutboxItem
 
 /** Something this phone wants a guest to have. A file is a copy in the app's storage until the guest has it. */
-@Serializable
 data class OutboxItem(
     val id: String,
     val deviceId: String,
@@ -33,59 +32,62 @@ class OutboxFullException : IllegalStateException("Too many items wait for this 
 /** The phone is too full to make another copy. */
 class LowStorageException : IllegalStateException("This phone is almost out of storage.")
 
-@Serializable
-private data class OutboxFile(val items: List<OutboxItem> = emptyList())
+private fun SendOutboxItem.toItem() = OutboxItem(id, deviceId, kind, text, url, path, name, size, mime, sourceId, takenMs, queued = queuedMs, clip = clip)
 
 /**
- * What waits for each guest to pick it up, kept in a JSON file so it survives a restart. An item stays until the guest
- * acknowledges it; the copy of a file goes with it. A guest that asks with nothing queued waits and is woken when
- * something is. Safe to use from any thread.
+ * What waits for each guest to pick it up, kept by the Rust core. A file is copied into [copies] when it is queued and the copy
+ * goes when the guest has acknowledged it; the core says nothing about that, so [poll] finds the items that left the queue.
+ * Safe to use from any thread.
  */
 class Outbox(
-    private val file: File,
     private val copies: File,
-    private val clock: () -> Long = System::currentTimeMillis,
     private val freeSpace: () -> Long = { Long.MAX_VALUE },
 ) {
-    private var items = loadJson(file) { OutboxFile() }.items
-    private val changes = MutableStateFlow(0)
-
-    // Items whose file is being sent right now, by how many downloads.
-    private val serving = HashMap<String, Int>()
-
-    /** Called with each item the guest acknowledges, after it is removed and before anything else can see it gone; it must not call back into the outbox. */
     @Volatile
-    var onAcknowledged: (OutboxItem) -> Unit = {}
+    private var host: SendHostInterface? = null
+    // The items this phone has queued that no guest has acknowledged, as far as [poll] has seen. What the screens and the feed read is
+    // this list, so an item a guest has taken but [poll] has not found yet still counts as waiting, and is never both gone and not sent.
+    private val known = LinkedHashMap<String, OutboxItem>()
+    private val listeners = CopyOnWriteArrayList<(OutboxItem) -> Unit>()
 
-    init {
-        // A copy no entry points to is left from a process that died while copying.
-        val kept = items.mapNotNull { it.path }.toSet()
-        copies.listFiles()?.filter { it.path !in kept }?.forEach { it.delete() }
+    /** Called with each item a guest acknowledged, after it left the queue and its copy was deleted. */
+    fun addListener(listener: (OutboxItem) -> Unit) {
+        listeners += listener
     }
+
+    /** The core is open: what it still holds from an earlier run is known, and a copy nothing points to is left from a process that died. */
+    fun attach(opened: SendHostInterface) {
+        host = opened
+        val items = opened.devices().flatMap { d -> opened.pending(d.id).map { it.toItem() } }
+        synchronized(this) { items.forEach { known[it.id] = it } }
+        val kept = items.mapNotNull { it.path }.map { File(it).parentFile?.path }.toSet()
+        copies.listFiles()?.filter { it.path !in kept }?.forEach { it.deleteRecursively() }
+    }
+
+    private fun core(): SendHostInterface = host ?: throw java.io.IOException("The link is not ready yet.")
 
     /** How many items wait, so a screen can show it. */
-    val count: Int @Synchronized get() = items.size
+    val count: Int @Synchronized get() = known.size
 
     @Synchronized
-    fun pending(deviceId: String): List<OutboxItem> {
-        val mine = items.filter { it.deviceId == deviceId }
-        // Items still worth clipping go first, so a guest that takes them in list order is not held up by a gallery feed.
-        val now = clock()
-        val (clipped, rest) = mine.partition { it.clip && now - it.queued <= CLIP_MAX_AGE_MS }
-        return clipped + rest
-    }
+    fun pending(deviceId: String): List<OutboxItem> = known.values.filter { it.deviceId == deviceId }
 
     @Synchronized
-    fun find(deviceId: String, id: String): OutboxItem? = items.firstOrNull { it.deviceId == deviceId && it.id == id }
+    fun find(deviceId: String, id: String): OutboxItem? = known[id]?.takeIf { it.deviceId == deviceId }
 
-    fun queueText(deviceId: String, text: String, clip: Boolean = false): OutboxItem {
-        require(text.isNotEmpty() && text.toByteArray().size <= MAX_TEXT_BYTES) { "The text is empty or too long." }
-        return add(OutboxItem(newId(), deviceId, "text", text = text, queued = clock(), clip = clip))
-    }
+    fun queueText(deviceId: String, text: String, clip: Boolean = false): OutboxItem = queued(deviceId) { core().queueText(deviceId, text, clip) }
 
-    fun queueLink(deviceId: String, url: String, clip: Boolean = false): OutboxItem {
-        require(isAcceptableUrl(url)) { "Only http and https addresses can be sent." }
-        return add(OutboxItem(newId(), deviceId, "link", url = url, queued = clock(), clip = clip))
+    fun queueLink(deviceId: String, url: String, clip: Boolean = false): OutboxItem = queued(deviceId) { core().queueLink(deviceId, url, clip) }
+
+    private fun queued(deviceId: String, queue: () -> String): OutboxItem {
+        val id = try {
+            queue()
+        } catch (e: SendFailure.Invalid) {
+            throw if (e.reason == "Full") OutboxFullException() else IllegalArgumentException(e.reason)
+        }
+        val item = core().findPending(deviceId, id)?.toItem() ?: throw IllegalStateException("The item left the queue before it could be read.")
+        synchronized(this) { known[id] = item }
+        return item
     }
 
     /**
@@ -102,115 +104,59 @@ class Outbox(
         clip: Boolean = false,
         open: () -> InputStream,
     ): OutboxItem {
+        val core = core()
         if (pending(deviceId).size >= MAX_QUEUED) throw OutboxFullException()
         // The copy is made here, so the 1 GiB floor holds for it as it does for what arrives.
         if (freeSpace() - (size ?: 0) < MIN_FREE_BYTES) throw LowStorageException()
-        val id = newId()
-        val copy = File(copies, id)
-        copies.mkdirs()
+        // The core names the item after the file, so the copy keeps the name in a folder of its own.
+        val folder = File(copies, newId())
+        val copy = File(folder, cleanFileName(name))
+        folder.mkdirs()
         try {
             open().use { input -> copy.outputStream().use { input.copyTo(it) } }
-            return add(OutboxItem(id, deviceId, "file", path = copy.path, name = cleanFileName(name), size = copy.length(), mime = mime, sourceId = sourceId, taken = taken, queued = clock(), clip = clip))
+            return queued(deviceId) { core.queueFile(deviceId, copy.path, mime, sourceId, taken, clip) }
         } catch (e: Exception) {
-            copy.delete()
+            folder.deleteRecursively()
             throw e
         }
     }
 
-    /** The guest's pending items; when there are none, waits up to [waitMs] for one to be queued. */
-    suspend fun await(deviceId: String, waitMs: Long): List<OutboxItem> {
-        val now = pending(deviceId)
-        if (now.isNotEmpty() || waitMs <= 0) return now
-        withTimeoutOrNull(waitMs) { changes.first { pending(deviceId).isNotEmpty() } }
-        return pending(deviceId)
-    }
-
-    /** The guest has the item: removes it and its copy; null when it was not there. */
-    fun acknowledge(deviceId: String, id: String): OutboxItem? {
-        val removed = synchronized(this) {
-            val item = items.firstOrNull { it.deviceId == deviceId && it.id == id } ?: return null
-            items = items - item
-            save()
-            onAcknowledged(item)
-            item
+    /** Finds the items a guest has acknowledged since the last look: they are gone from the queue; one taken back here is already out of the list. */
+    @Synchronized
+    fun poll() {
+        val core = host ?: return
+        // What was known before the queue is read: an item queued meanwhile is not gone, only not seen yet.
+        val before = known.toMap()
+        val now = core.devices().flatMap { d -> core.pending(d.id) }.mapTo(HashSet()) { it.id }
+        for ((id, item) in before) {
+            if (id in now) continue
+            deleteCopy(item)
+            listeners.forEach { it(item) }
+            known.remove(id)
         }
-        removed.path?.let { File(it).delete() }
-        changes.value++
-        return removed
     }
 
-    /** The router is about to send the item's file; the item stays through [removeGalleryItems] until [endServing]. */
-    @Synchronized
-    fun beginServing(id: String) {
-        serving[id] = (serving[id] ?: 0) + 1
-    }
-
-    @Synchronized
-    fun endServing(id: String) {
-        val left = (serving[id] ?: 1) - 1
-        if (left <= 0) serving.remove(id) else serving[id] = left
-    }
-
-    @Synchronized
-    fun isServing(id: String) = id in serving
-
-    /**
-     * Takes the gallery items back out for the guest without acknowledging them, with their copies, except the ones being
-     * downloaded right now, which the guest acknowledges as usual; returns how many.
-     */
-    fun removeGalleryItems(deviceId: String): Int {
-        val gone = synchronized(this) {
-            val mine = items.filter { it.deviceId == deviceId && it.sourceId != null && it.id !in serving }
-            if (mine.isEmpty()) return 0
-            items = items - mine.toSet()
-            save()
-            mine
-        }
-        gone.forEach { item -> item.path?.let { File(it).delete() } }
-        changes.value++
-        return gone.size
-    }
+    /** Takes the gallery items back out for the guest without acknowledging them, with their copies; returns how many. */
+    fun removeGalleryItems(deviceId: String): Int = takeBack(deviceId) { it.sourceId != null }
 
     /** Drops everything waiting for the guest (it was removed). */
     fun clear(deviceId: String) {
-        val dropped = synchronized(this) {
-            val mine = items.filter { it.deviceId == deviceId }
-            if (mine.isEmpty()) return
-            items = items - mine.toSet()
-            save()
-            mine
-        }
-        dropped.forEach { item -> item.path?.let { File(it).delete() } }
-        changes.value++
-    }
-
-    /** Drops everything, as when this phone's key changed and every guest has to pair again. */
-    fun clearAll() {
-        val dropped = synchronized(this) {
-            val all = items
-            items = emptyList()
-            save()
-            all
-        }
-        dropped.forEach { item -> item.path?.let { File(it).delete() } }
-        copies.listFiles()?.forEach { it.delete() }
-        changes.value++
+        takeBack(deviceId) { true }
     }
 
     @Synchronized
-    private fun add(item: OutboxItem): OutboxItem {
-        if (items.count { it.deviceId == item.deviceId } >= MAX_QUEUED) throw OutboxFullException()
-        val before = items
-        items = items + item
-        try {
-            save()
-        } catch (e: IOException) {
-            items = before
-            throw e
+    private fun takeBack(deviceId: String, which: (OutboxItem) -> Boolean): Int {
+        val core = host ?: return 0
+        val mine = core.pending(deviceId).map { it.toItem() }.filter(which)
+        for (item in mine) {
+            core.withdraw(deviceId, item.id)
+            known.remove(item.id)
+            deleteCopy(item)
         }
-        changes.value++
-        return item
+        return mine.size
     }
 
-    private fun save() = file.saveJson(OutboxFile(items))
+    private fun deleteCopy(item: OutboxItem) {
+        item.path?.let { File(it).parentFile?.takeIf { dir -> dir.parentFile == copies }?.deleteRecursively() }
+    }
 }

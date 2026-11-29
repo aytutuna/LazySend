@@ -1,5 +1,6 @@
 package com.lazysend.lazysend.transfer
 
+import com.lazysend.lazysend.host.cleanFileName
 import com.lazysend.lazysend.link.LinkJson
 import java.io.File
 import java.io.InputStream
@@ -24,7 +25,7 @@ data class OutgoingSend(
     val refused: Boolean = false,
 )
 
-/** The unfinished sends to PCs and their copies: `list.json` and one file per send in a folder the system never clears. */
+/** The unfinished sends to PCs and their copies: `list.json` and one folder per send in a folder the system never clears. */
 class Outgoing(private val folder: File) {
     private val list = File(folder, "list.json")
     private var sends: List<OutgoingSend> = runCatching { LinkJson.decodeFromString<List<OutgoingSend>>(list.readText()) }.getOrDefault(emptyList())
@@ -35,12 +36,13 @@ class Outgoing(private val folder: File) {
     @Synchronized
     fun get(id: String): OutgoingSend? = sends.firstOrNull { it.id == id }
 
-    fun file(send: OutgoingSend) = File(folder, send.id)
+    // The core takes the name the host shows from the file's own, so the copy keeps the name in a folder of its own.
+    fun file(send: OutgoingSend) = File(File(folder, send.id), cleanFileName(send.name))
 
     /** Copies [input] and records the send; the copy is removed again if it cannot be finished. */
     fun add(send: OutgoingSend, input: InputStream): OutgoingSend {
-        folder.mkdirs()
         val copy = file(send)
+        copy.parentFile!!.mkdirs()
         try {
             // The copy of a big file takes a while and runs outside the lock, which the screen reads the list through.
             copy.outputStream().use { input.copyTo(it) }
@@ -51,7 +53,7 @@ class Outgoing(private val folder: File) {
             }
             return kept
         } catch (e: Exception) {
-            copy.delete()
+            copy.parentFile!!.deleteRecursively()
             throw e
         }
     }
@@ -65,7 +67,7 @@ class Outgoing(private val folder: File) {
 
     @Synchronized
     fun remove(id: String) {
-        sends.firstOrNull { it.id == id }?.let { file(it).delete() }
+        sends.firstOrNull { it.id == id }?.let { file(it).parentFile!!.deleteRecursively() }
         sends = sends.filterNot { it.id == id }
         save()
     }
