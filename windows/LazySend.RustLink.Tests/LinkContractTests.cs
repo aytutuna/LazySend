@@ -773,3 +773,21 @@ public class LinkContractTests
         await Rig.Until(() => rig.GuestTexts.FirstOrDefault(), 30, "the guest to keep taking what the host queues");
     }
 }
+
+public class LinkStartGuardTests
+{
+    [Fact]
+    public void ACoreFailureOutsideTheNamedOnesIsAnIOExceptionTheAppCanReport()
+    {
+        var failure = Assert.Throws<IOException>(() => RustLinks.Guard<int>(() => throw new InternalException("the core broke")));
+
+        Assert.Contains("the core broke", failure.Message);
+        Assert.IsType<InternalException>(failure.InnerException);
+    }
+
+    [Fact]
+    public void WhatTheCallReturnsComesBack()
+    {
+        Assert.Equal(7, RustLinks.Guard(() => 7));
+    }
+}

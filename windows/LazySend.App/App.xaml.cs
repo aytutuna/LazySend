@@ -56,6 +56,14 @@ public partial class App : Application
             Shutdown(1);
             return;
         }
+        catch (Exception error)
+        {
+            // Whatever else stops the start: without this the app would stay running with no window and hold the instance mutex.
+            LinkStart.Log(SendPaths.Default, "Lazy Send could not start", error);
+            MessageBox.Show($"Lazy Send could not start: {error.Message}", "Lazy Send", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(1);
+            return;
+        }
         _model.Start();
         _model.Arrived += OnArrived;
         _model.Copied += (_, text) => _tray?.Balloon("Lazy Send", text, force: true);

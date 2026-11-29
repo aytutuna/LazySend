@@ -11,10 +11,38 @@ public static class RustLinks
     /// </summary>
     public static (RustHostLink Host, RustGuestLink Guest) Create(SendPaths paths, X509Certificate2 certificate, HostStore hosts, PendingSends pending, string appVersion)
     {
-        var guestHistory = new ReceivedHistory(paths.GuestHistoryFile);
-        var host = RustHostLink.Open(paths, guestHistory, Environment.MachineName, certificate);
-        var guest = new RustGuestLink(hosts, pending, guestHistory, () => host.History, () => host.ReceiveRoot, paths.GuestIndexDirectory,
-                                      host.DesktopId, Environment.MachineName, appVersion);
-        return (host, guest);
+        return Guard(() =>
+        {
+            var guestHistory = new ReceivedHistory(paths.GuestHistoryFile);
+            var host = RustHostLink.Open(paths, guestHistory, Environment.MachineName, certificate);
+            try
+            {
+                var guest = new RustGuestLink(hosts, pending, guestHistory, () => host.History, () => host.ReceiveRoot, paths.GuestIndexDirectory,
+                                              host.DesktopId, Environment.MachineName, appVersion);
+                return (host, guest);
+            }
+            catch
+            {
+                // The host is listening and holds its folder; it is closed before the failure goes on.
+                Task.Run(async () => await host.DisposeAsync()).GetAwaiter().GetResult();
+                throw;
+            }
+        });
+    }
+
+    /// <summary>
+    /// What the binding throws outside the failures it names (an internal error of the core, a callback that failed) is an
+    /// <see cref="IOException"/> here, so the app can say that its link could not start.
+    /// </summary>
+    internal static T Guard<T>(Func<T> open)
+    {
+        try
+        {
+            return open();
+        }
+        catch (uniffi.lazy_link_ffi.UniffiException e)
+        {
+            throw new IOException($"The link core failed: {e.Message}", e);
+        }
     }
 }

@@ -93,6 +93,23 @@ public sealed class LinkStartTests : IDisposable
     }
 
     [Fact]
+    public void ARefusalFromTheLinkAtStartIsReportedLikeAnyOtherFailureToStart()
+    {
+        var real = LinkStart.Open;
+        LinkStart.Open = (_, _, _, _, _) => throw new LinkException(0, "keyUnreadable", "The key cannot be read.");
+        try
+        {
+            var failure = Assert.Throws<LinkStartException>(() => LinkStart.Create(Paths("pc"), SelfSignedCertificate.Create("test"), "1.0"));
+
+            Assert.Contains("The key cannot be read.", failure.Message);
+        }
+        finally
+        {
+            LinkStart.Open = real;
+        }
+    }
+
+    [Fact]
     public void AStateFolderThatCannotBeMadeIsReportedNotThrownRaw()
     {
         var paths = Paths("pc");

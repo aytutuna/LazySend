@@ -36,7 +36,7 @@ internal static class LinkStart
     private static bool CouldNotStart(Exception e) =>
         e is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException or ArgumentOutOfRangeException
             or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException or DllNotFoundException
-            or EntryPointNotFoundException or BadImageFormatException or TypeInitializationException;
+            or EntryPointNotFoundException or BadImageFormatException or TypeInitializationException or LinkException;
 
     internal const long MaxLogBytes = 64 * 1024;
 
