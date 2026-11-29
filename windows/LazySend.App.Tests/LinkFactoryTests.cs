@@ -241,11 +241,12 @@ public sealed class LinkFactoryTests : IDisposable
         LinkFactory.OpenRust = (_, _, _, _, _) => throw new TypeInitializationException("uniffi.lazy_link_ffi._UniFFILib", new DllNotFoundException("lazy_link_ffi"));
         try
         {
-            var (host, guest) = LinkFactory.Create(paths, SelfSignedCertificate.Create("test"), rust: true, "1.0");
+            var links = LinkFactory.Create(paths, SelfSignedCertificate.Create("test"), rust: true, "1.0");
 
-            Assert.IsType<CsHostLink>(host);
-            guest.Dispose();
-            await host.DisposeAsync();
+            Assert.IsType<CsHostLink>(links.Host);
+            Assert.Contains("could not start", links.Notice);
+            links.Guest.Dispose();
+            await links.Host.DisposeAsync();
         }
         finally
         {
@@ -289,6 +290,31 @@ public sealed class LinkFactoryTests : IDisposable
         Assert.True(child.WaitForExit(TimeSpan.FromMinutes(2)), "the copy of the tests did not finish");
         Assert.True(child.ExitCode == 0, await output + await errors);
         Assert.Contains("Passed!", await output);
+    }
+
+    [Fact]
+    public async Task ACoreThatStartsAsAskedHasNothingToReport()
+    {
+        var links = LinkFactory.Create(Paths("pc"), SelfSignedCertificate.Create("test"), rust: false, "1.0");
+
+        Assert.Null(links.Notice);
+        links.Guest.Dispose();
+        await links.Host.DisposeAsync();
+    }
+
+    [Fact]
+    public void TheErrorLogStartsOverWhenItHasGrownPastItsLimit()
+    {
+        var paths = Paths("pc");
+        Directory.CreateDirectory(paths.State);
+        string log = Path.Combine(paths.State, "errors.txt");
+        File.WriteAllText(log, new string('x', (int)LinkFactory.MaxLogBytes + 1));
+
+        LinkFactory.Log(paths, "Something failed", new IOException("the disk said no"));
+
+        var text = File.ReadAllText(log);
+        Assert.Contains("the disk said no", text);
+        Assert.True(text.Length < 4096);
     }
 
     [Fact]

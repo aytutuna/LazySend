@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using LazySend.App.Services;
+using LazySend.Core;
 
 namespace LazySend.App;
 
@@ -27,7 +28,8 @@ public partial class SettingsWindow : Window
         if (LinkFactory.RustBuiltIn)
         {
             RustBox.Visibility = Visibility.Visible;
-            RustBox.IsChecked = model.Settings.UseRustLink;
+            // What runs now, not what was asked for: a core that could not start does not show as on.
+            RustBox.IsChecked = model.Host is not CsHostLink;
         }
 #endif
         _loading = false;

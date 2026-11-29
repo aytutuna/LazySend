@@ -21,22 +21,25 @@ internal static class LinkFactory
         LazySend.RustCore.RustLinks.Create;
 #endif
 
-    public static (IHostLink Host, IGuestLink Guest) Create(SendPaths paths, X509Certificate2 certificate, bool rust, string appVersion)
+    public static LinkSet Create(SendPaths paths, X509Certificate2 certificate, bool rust, string appVersion)
     {
         var hosts = new HostStore(Path.Combine(paths.Settings, "hosts.json"));
         var pending = new PendingSends(paths.PendingFile);
         bool rustFailed = false;
+        string? notice = null;
 #if RUST_LINK
         if (rust)
         {
             try
             {
                 StateMigration.ToRust(paths);
-                return OpenRust(paths, certificate, hosts, pending, appVersion);
+                var (rustHost, rustGuest) = OpenRust(paths, certificate, hosts, pending, appVersion);
+                return new LinkSet(rustHost, rustGuest, null);
             }
             catch (Exception e) when (RustCouldNotStart(e))
             {
                 rustFailed = true;
+                notice = $"The Rust phone link could not start ({e.Message}), so the C# one is running.";
                 Log(paths, "The Rust phone link could not start", e);
             }
         }
@@ -57,7 +60,8 @@ internal static class LinkFactory
                 {
                     try
                     {
-                        return OpenRust(paths, certificate, hosts, pending, appVersion);
+                        var (rustHost, rustGuest) = OpenRust(paths, certificate, hosts, pending, appVersion);
+                        return new LinkSet(rustHost, rustGuest, $"The state of the Rust phone link could not be moved back ({e.Message}), so it keeps running. The files are in {paths.State}.");
                     }
                     catch (Exception again) when (RustCouldNotStart(again))
                     {
@@ -71,7 +75,7 @@ internal static class LinkFactory
         }
         var service = new LinkService(paths, certificate, new LinkServerOptions { AllowPeer = LocalNetworks.IsAllowedPeer });
         var guest = new GuestService(hosts, service.History, service.Settings, pending, service.Devices.DesktopId, Environment.MachineName, appVersion);
-        return (new CsHostLink(service), new CsGuestLink(guest));
+        return new LinkSet(new CsHostLink(service), new CsGuestLink(guest), notice);
     }
 
     /// <summary>
@@ -83,13 +87,18 @@ internal static class LinkFactory
             or System.Security.Cryptography.CryptographicException or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException
             or TypeInitializationException;
 
+    internal const long MaxLogBytes = 64 * 1024;
+
     internal static void Log(SendPaths paths, string what, Exception error)
     {
         System.Diagnostics.Trace.TraceWarning($"{what}: {error.Message}");
         try
         {
             Directory.CreateDirectory(paths.State);
-            File.AppendAllText(Path.Combine(paths.State, "errors.txt"), $"{DateTime.Now:g}\n{what}\n{error}\n\n");
+            string log = Path.Combine(paths.State, "errors.txt");
+            // Only the latest of a log that grows past a few screens is of use.
+            if (File.Exists(log) && new FileInfo(log).Length > MaxLogBytes) File.Delete(log);
+            File.AppendAllText(log, $"{DateTime.Now:g}\n{what}\n{error}\n\n");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -100,3 +109,9 @@ internal static class LinkFactory
 
 /// <summary>The phone link cannot start on either core without risking what is kept; the message says what and where.</summary>
 public sealed class LinkStartException(string message, Exception inner) : Exception(message, inner);
+
+/// <summary>The two halves of the phone link, and what the person should be told about how it started (null when nothing).</summary>
+public sealed record LinkSet(IHostLink Host, IGuestLink Guest, string? Notice)
+{
+    public void Deconstruct(out IHostLink host, out IGuestLink guest) => (host, guest) = (Host, Guest);
+}
