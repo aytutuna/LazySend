@@ -5,8 +5,8 @@ using LinkException = LazySend.Core.LinkException;
 namespace LazySend.RustCore;
 
 /// <summary>
-/// This computer as a guest of other computers on the Rust core. What the core does not keep stays in the C# files, because
-/// both cores use them: hosts.json (with the secrets protected for this Windows user), pending.json and the gallery ids of
+/// This computer as a guest of other computers, over the Rust core. What the core does not keep stays in the app's own files:
+/// hosts.json (with the secrets protected for this Windows user), pending.json and, apart from the core's, the gallery ids of
 /// guest-index. A host that does not answer is tried again quietly, a little later each time; one that no longer
 /// knows this computer is dropped.
 /// </summary>

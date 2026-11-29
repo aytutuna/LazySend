@@ -6,8 +6,10 @@ namespace LazySend.RustCore;
 public static class RustLinks
 {
     /// <summary>
-    /// The host and the guest of the Rust core, on the state <see cref="StateMigration.ToRust"/> left in <paramref name="paths"/>.
-    /// <paramref name="certificate"/> is the one the C# link serves, so the fingerprint phones pinned stays good. <paramref name="hosts"/> and <paramref name="pending"/> are the C# stores both cores use.
+    /// The host and the guest of the link, on the state <see cref="StateMigration.ToRust"/> left in <paramref name="paths"/>.
+    /// <paramref name="certificate"/> is the app's own certificate, served through its key without the core ever holding it, so the
+    /// fingerprint phones pinned stays good. <paramref name="hosts"/> and <paramref name="pending"/> are the app's stores of the computers
+    /// this one is a guest of and of the sends not finished.
     /// </summary>
     public static (RustHostLink Host, RustGuestLink Guest) Create(SendPaths paths, X509Certificate2 certificate, HostStore hosts, PendingSends pending, string appVersion)
     {

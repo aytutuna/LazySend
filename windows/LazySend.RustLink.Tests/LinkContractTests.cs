@@ -791,3 +791,18 @@ public class LinkStartGuardTests
         Assert.Equal(7, RustLinks.Guard(() => 7));
     }
 }
+
+public class DisposeTests
+{
+    [Fact]
+    public async Task ClosingTheHostTwiceIsHarmless()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await rig.PairAsync();
+
+        await rig.Host.DisposeAsync();
+        await rig.Host.DisposeAsync();
+        rig.Guest.Dispose();
+        rig.Guest.Dispose();
+    }
+}

@@ -91,9 +91,9 @@ internal static class Failures
 }
 
 /// <summary>
-/// The host's identity is the certificate the C# link uses, signed for by its own key: that key is kept by Windows and cannot be
-/// exported, so the Rust core asks this signer for every handshake signature. Both cores then have one fingerprint, and phones
-/// that pinned it keep trusting the computer whichever core runs.
+/// The host's identity is the app's certificate, signed for by its own key: that key is kept by Windows and cannot be exported, so
+/// the Rust core asks this signer for every handshake signature. The fingerprint is the certificate's, so phones that pinned it
+/// keep trusting the computer.
 /// </summary>
 internal sealed class CertificateSigner(ECDsa key) : SendSigner
 {

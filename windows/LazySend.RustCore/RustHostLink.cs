@@ -6,9 +6,9 @@ using LinkException = LazySend.Core.LinkException;
 namespace LazySend.RustCore;
 
 /// <summary>
-/// The host side of the link on the Rust core. Its state is in <see cref="SendPaths.RustDirectory"/>; the receive folder
-/// is the C# setting, so both cores read one. Calls into the core that wait run on the thread pool, so the
-/// UI thread that asks never waits on a continuation that wants it.
+/// The host side of the link: the phones paired with this computer, what they sent, what waits for them and the server, over the
+/// Rust core. Its state is in <see cref="SendPaths.RustDirectory"/>; the receive folder is the app's setting. Calls into the core that
+/// wait run on the thread pool, so the UI thread that asks never waits on a continuation that wants it.
 /// </summary>
 public sealed class RustHostLink : IAsyncDisposable
 {
@@ -251,7 +251,11 @@ public sealed class RustHostLink : IAsyncDisposable
     // The binding's own awaits come back to the context they started on; one that is blocked on this call would never get them.
     public ValueTask DisposeAsync() => new(Task.Run(async () =>
     {
-        _disposed = true;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+        }
         if (_watch is { } watch) await watch.DisposeAsync().ConfigureAwait(false);
         lock (_gate)
         {
