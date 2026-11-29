@@ -102,6 +102,16 @@ jobs:
         shell: bash
         run: bash scripts/link_testdata.sh kit kit
       - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+      # The Kotlin host and phone client against the Rust core, both ways. The class is run on its own with the example required, so a
+      # run that finds no cross test fails (Gradle refuses a --tests filter that matches nothing) and none is skipped.
+      - name: Rust cross example
+        working-directory: kit/rust
+        run: cargo build --locked -p lazy-send-link --example cross
+      - name: Kotlin against the Rust core
+        env:
+          LAZY_CROSS_REQUIRED: '1'
+          LAZY_CROSS_CLI: ${{ github.workspace }}/kit/rust/target/debug/examples/cross
+        run: ./gradlew testDebugUnitTest --tests '*RustCrossTest*' --console=plain
       - run: cargo install cargo-ndk --version 4.1.2 --locked
       - run: rustup target add aarch64-linux-android x86_64-linux-android
       - name: Enable KVM
