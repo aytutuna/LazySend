@@ -620,4 +620,156 @@ public class LinkContractTests
         Assert.True(Failures.IsCancelled(new SendFailure.Network("cancelled")));
         Assert.False(Failures.IsCancelled(new SendFailure.Network("reset")));
     }
+
+    [Fact]
+    public async Task AFileGoesToTheFolderTheHostWasMovedTo()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await rig.PairAsync();
+        string moved = Path.Combine(rig.Root, "moved");
+        string source = rig.MakeFile("after-the-move.bin", 70_000);
+
+        rig.Host.ReceiveRoot = moved;
+        await rig.Guest.SendFileAsync(rig.Host.DesktopId, source, null, CancellationToken.None);
+
+        var file = await Rig.Until(() => rig.HostFiles.FirstOrDefault());
+        Assert.StartsWith(moved, file.Path, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(Rig.Sha(source), Rig.Sha(file.Path));
+        Assert.Equal(moved, new SendSettings(rig.HostPaths).ReceiveRoot);
+    }
+
+    [Fact]
+    public async Task RemovingAPhoneOnTheComputerClearsWhatWaitsForIt()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await rig.PairAsync();
+        rig.Guest.Dispose();
+        rig.Host.QueueText(rig.GuestId, "waiting", clip: false);
+        Assert.Single(rig.Host.Pending(rig.GuestId));
+
+        rig.Host.RemoveDevice(rig.GuestId);
+
+        await Rig.Until(() => rig.Host.Devices.Count == 0 && rig.Host.Pending(rig.GuestId).Count == 0, 20, "the phone and what waited for it to go");
+    }
+
+    [Fact]
+    public async Task AFileTheHostReceivedIsMarkedAsComingFromTheInternet()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await rig.PairAsync();
+        string source = rig.MakeFile("downloaded.bin", 4096);
+
+        await rig.Guest.SendFileAsync(rig.Host.DesktopId, source, null, CancellationToken.None);
+        var received = await Rig.Until(() => rig.HostFiles.FirstOrDefault());
+        rig.Host.QueueFiles(rig.GuestId, [source], clip: false);
+        var taken = await Rig.Until(() => rig.GuestFiles.FirstOrDefault());
+
+        Assert.Contains("ZoneId=3", File.ReadAllText(received.Path + ":Zone.Identifier"));
+        Assert.Contains("ZoneId=3", File.ReadAllText(taken.Path + ":Zone.Identifier"));
+    }
+
+    [Fact]
+    public async Task AKeyThatCannotBeReadOnThisAccountIsNotTakenForAForgottenHost()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var kept = await rig.PairAsync();
+        rig.Guest.Dispose();
+        string hosts = Path.Combine(rig.GuestPaths.Settings, "hosts.json");
+        File.WriteAllText(hosts, System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(hosts), "\"protectedSecret\": \"[^\"]*\"", "\"protectedSecret\": \"AAAA\""));
+        rig.OpenGuest();
+
+        var failure = await Assert.ThrowsAsync<LinkException>(() => rig.Guest.SendTextAsync(kept.Id, "hello", CancellationToken.None));
+
+        Assert.Equal(0, failure.Status);
+        Assert.Contains("cannot be read", failure.Message);
+        Assert.NotNull(rig.Guest.FindHost(kept.Id));
+    }
+
+    [Fact]
+    public async Task ADamagedListOfUnfinishedSendsIsKeptAsideAndStartGoesOn()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var kept = await rig.PairAsync();
+        rig.Guest.Dispose();
+        Directory.CreateDirectory(rig.GuestPaths.State);
+        File.WriteAllText(rig.GuestPaths.PendingFile, "this is not json");
+        rig.OpenGuest();
+
+        rig.Guest.Start();
+
+        Assert.True(rig.Guest.PendingListDamaged);
+        Assert.True(File.Exists(rig.GuestPaths.PendingFile + ".bad"));
+        Assert.Empty(rig.Guest.WaitingPaths);
+        await Rig.Until(() => rig.Guest.IsReachable(kept.Id));
+    }
+
+    private async Task<(Rig Rig, string HostId, string Path)> WithAnUnfinishedSendAsync(Rig rig, long size)
+    {
+        var kept = await rig.PairAsync();
+        rig.Guest.Dispose();
+        string path = rig.MakeFile("left-over.bin", size);
+        var info = new FileInfo(path);
+        new PendingSends(rig.GuestPaths.PendingFile).Add(new PendingSend(kept.Id, Protocol.NewSendId(), path, info.Length, info.LastWriteTimeUtc, Rig.Sha(path)));
+        rig.OpenGuest();
+        return (rig, kept.Id, path);
+    }
+
+    [Fact]
+    public async Task AnUnfinishedSendWaitsForTheHostAndCancellingItsWaitLeavesTheEntryUntilItIsDropped()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (_, hostId, path) = await WithAnUnfinishedSendAsync(rig, 3000);
+        await rig.Host.StopAsync();
+        var resumed = new TaskCompletionSource<ResumedSend>(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Guest.SendResumed += (_, send) => resumed.TrySetResult(send);
+
+        rig.Guest.Start();
+        var carry = await resumed.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal([path], rig.Guest.WaitingPaths);
+        using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => carry.Wait(stop.Token));
+
+        Assert.Single(new PendingSends(rig.GuestPaths.PendingFile).Sends);
+        carry.Drop();
+        Assert.Empty(new PendingSends(rig.GuestPaths.PendingFile).Sends);
+        Assert.Equal(hostId, carry.Send.HostId);
+    }
+
+    [Fact]
+    public async Task AFileThatChangedSinceItWasLeftUnfinishedIsDroppedAndFails()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (_, _, path) = await WithAnUnfinishedSendAsync(rig, 3000);
+        File.AppendAllText(path, "more");
+        var resumed = new TaskCompletionSource<ResumedSend>(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Guest.SendResumed += (_, send) => resumed.TrySetResult(send);
+        rig.Guest.Start();
+        var carry = await resumed.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await carry.Wait(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20));
+
+        var failure = await Assert.ThrowsAsync<IOException>(() => carry.Run(null, CancellationToken.None));
+
+        Assert.Contains("changed", failure.Message);
+        Assert.Empty(new PendingSends(rig.GuestPaths.PendingFile).Sends);
+        Assert.Empty(rig.HostFiles);
+    }
+
+    [Fact]
+    public async Task PairingAgainKeepsOneEntryAndTheNewSecretKeepsWorking()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var first = await rig.PairAsync();
+        await rig.Guest.SendTextAsync(first.Id, "before", CancellationToken.None);
+
+        var second = await rig.PairAsync();
+        await rig.Guest.SendTextAsync(second.Id, "after", CancellationToken.None);
+
+        Assert.Equal(first.Id, second.Id);
+        Assert.Single(rig.Guest.Hosts);
+        Assert.Single(rig.Host.Devices);
+        await Rig.Until(() => rig.HostTexts.Count >= 2 ? rig.HostTexts.ToArray() : null);
+        await Rig.Until(() => rig.Guest.IsReachable(second.Id));
+        rig.Host.QueueText(rig.GuestId, "still watching", clip: false);
+        await Rig.Until(() => rig.GuestTexts.FirstOrDefault(), 30, "the guest to keep taking what the host queues");
+    }
 }
