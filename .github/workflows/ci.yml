@@ -164,6 +164,19 @@ jobs:
         run: bash scripts/link_testdata.sh kit kit
       - name: Rust link core through its Swift bindings
         run: bash scripts/rust_link_swift.sh kit
+      # The Swift host, phone client and the Mac's guest against the Rust core, both ways. The example is required, and the log is
+      # checked for the four tests, so a run that finds none (or skips them) fails.
+      - name: Rust cross example
+        working-directory: kit/rust
+        run: cargo build --locked -p lazy-send-link --example cross
+      - name: Swift against the Rust core
+        shell: bash
+        env:
+          LAZY_CROSS_REQUIRED: '1'
+          LAZY_CROSS_CLI: ${{ github.workspace }}/kit/rust/target/debug/examples/cross
+        run: |
+          swift test --filter LazySendServerTests.RustCrossTests 2>&1 | tee "$RUNNER_TEMP/cross.log"
+          grep -Eq "Executed 4 tests, with 0 failures" "$RUNNER_TEMP/cross.log"
       - name: Test LazySendKit
         run: swift test --filter LazySendKitTests
       - name: Test LazySendServer
