@@ -52,7 +52,7 @@ internal static class LinkFactory
             {
                 StateMigration.ToCSharp(paths);
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException or System.Text.Json.JsonException)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException or ArgumentOutOfRangeException or System.Text.Json.JsonException)
             {
                 Log(paths, "The state of the Rust phone link could not be moved back", e);
 #if RUST_LINK

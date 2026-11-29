@@ -205,6 +205,29 @@ public sealed class LinkFactoryTests : IDisposable
     }
 
     [Fact]
+    public async Task ATimeNoCalendarHoldsInTheRustStateIsNotACrashOnTheWayBack()
+    {
+        if (!LinkFactory.RustBuiltIn) return;
+        var paths = Paths("pc");
+        var certificate = SelfSignedCertificate.Create("test");
+        var (first, firstGuest) = LinkFactory.Create(paths, certificate, rust: true, "1.0");
+        firstGuest.Dispose();
+        await first.DisposeAsync();
+        string devices = Path.Combine(paths.RustDirectory, "devices.json");
+        string text = File.ReadAllText(devices);
+        File.WriteAllText(devices, text.Replace("\"devices\": []", "\"devices\": [{\"id\":\"0123456789abcdef0123456789abcdef\",\"name\":\"Old\",\"paired\":9000000000000000000}]")
+                                       .Replace("\"devices\":[]", "\"devices\":[{\"id\":\"0123456789abcdef0123456789abcdef\",\"name\":\"Old\",\"paired\":9000000000000000000}]"));
+        Assert.Contains("9000000000000000000", File.ReadAllText(devices));
+
+        var links = LinkFactory.Create(paths, certificate, rust: false, "1.0");
+
+        Assert.IsNotType<CsHostLink>(links.Host);
+        Assert.Contains("could not be moved back", links.Notice);
+        links.Guest.Dispose();
+        await links.Host.DisposeAsync();
+    }
+
+    [Fact]
     public async Task WhenNeitherCoreCanStartTheMessageSaysWhereTheFilesAre()
     {
         if (!LinkFactory.RustBuiltIn) return;
