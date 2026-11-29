@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using LazySend.Core;
 using LazySend.RustCore;
 using uniffi.lazy_link_ffi;
@@ -26,6 +27,11 @@ internal sealed class Rig : IAsyncDisposable
     }
 
     private static readonly Lazy<System.Security.Cryptography.X509Certificates.X509Certificate2> Certificate = new(() => SelfSignedCertificate.Create("test"));
+
+    public static System.Security.Cryptography.X509Certificates.X509Certificate2 TestCertificate => Certificate.Value;
+
+    /// <summary>The identity the Rust host serves; the certificate's own when none is given.</summary>
+    public SendIdentity? HostIdentity;
 
     private readonly Which _hostCore;
     private readonly Which _guestCore;
@@ -77,13 +83,22 @@ internal sealed class Rig : IAsyncDisposable
         }
         else
         {
-            Host = RustHostLink.Open(HostPaths, new ReceivedHistory(HostPaths.GuestHistoryFile), "Test PC", Certificate.Value, new Platform(this));
+            Host = RustHostLink.Open(HostPaths, new ReceivedHistory(HostPaths.GuestHistoryFile), "Test PC", HostIdentity ?? RustIdentity.From(Certificate.Value), new Platform(this));
         }
         Host.TextReceived += (_, item) => HostTexts.Enqueue(item);
         Host.FileReceived += (_, file) => HostFiles.Enqueue(file);
         Host.DevicePaired += (_, device) => Paired.Enqueue(device);
         Host.OutboxChanged += (_, _) => Interlocked.Increment(ref OutboxChanges);
         Port = Host.Start(0);
+    }
+
+    public static async Task<Rig> CreateWithIdentityAsync(Which guest, SendIdentity identity)
+    {
+        var rig = new Rig(Which.Rust, guest) { HostIdentity = identity };
+        rig.OpenHost();
+        rig.OpenGuest();
+        await Task.CompletedTask;
+        return rig;
     }
 
     public async Task RestartHostAsync()
@@ -584,6 +599,49 @@ public class LinkContractTests
 
         Assert.Equal("Test PC", await Rig.Until(() => rig.Forgotten.FirstOrDefault(), 30, "the host to be dropped"));
         Assert.Null(rig.Guest.FindHost(rig.Host.DesktopId));
+    }
+
+    /// <summary>Signs with the real key, except for the first signature, which fails as a key that went away would.</summary>
+    private sealed class FailsOnce(SendSigner real) : SendSigner
+    {
+        private int _calls;
+
+        public byte[] Sign(byte[] message) =>
+            Interlocked.Increment(ref _calls) == 1 ? throw new SendFailure.Invalid("the key is not there just now") : real.Sign(message);
+    }
+
+    [Theory]
+    [MemberData(nameof(Guests))]
+    public async Task ASignatureThatFailsEndsOnlyThatConnection(Which guest)
+    {
+        var certificate = Rig.TestCertificate;
+        var signer = new FailsOnce(new CertificateSigner(certificate.GetECDsaPrivateKey()!));
+        await using var rig = await Rig.CreateWithIdentityAsync(guest, SendIdentity.FromSigner(certificate.RawData, signer));
+        rig.Host.ApprovePairing = (_, _, _) => Task.FromResult(true);
+        var offer = rig.Host.OpenPairing(["127.0.0.1"]);
+        rig.Guest.Start();
+
+        await Assert.ThrowsAnyAsync<Exception>(() => rig.Guest.PairWithLinkAsync(PairingUri.Parse(offer.Text), _ => { }, CancellationToken.None));
+        var kept = await rig.Guest.PairWithLinkAsync(PairingUri.Parse(offer.Text), _ => { }, CancellationToken.None);
+
+        Assert.Equal(rig.Host.DesktopId, kept.Id);
+        Assert.Single(rig.Host.Devices);
+    }
+
+    [Fact]
+    public void AKeyThatIsGoneIsFoundWhenTheHostOpensNotAtTheFirstPhone()
+    {
+        var cng = CngKey.Create(CngAlgorithm.ECDsaP256, "LazySendTest-" + Guid.NewGuid().ToString("N"),
+                                new CngKeyCreationParameters { ExportPolicy = CngExportPolicies.None });
+        using var key = new ECDsaCng(cng);
+        var request = new CertificateRequest("CN=gone", key, HashAlgorithmName.SHA256);
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+        using (RustIdentity.From(certificate)) { }
+
+        cng.Delete();
+
+        var failure = Assert.Throws<IOException>(() => RustIdentity.From(certificate));
+        Assert.Contains("phone link key", failure.Message);
     }
 
     [Fact]

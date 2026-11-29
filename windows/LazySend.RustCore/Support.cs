@@ -98,11 +98,14 @@ internal static class Failures
 /// </summary>
 internal sealed class CertificateSigner(ECDsa key) : SendSigner
 {
+    private readonly object _gate = new();
+
+    // Handshakes come in on several threads of the core, and a CNG key is not asked from two at once.
     public byte[] Sign(byte[] message)
     {
         try
         {
-            return key.SignData(message, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+            lock (_gate) return key.SignData(message, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
         }
         catch (CryptographicException e)
         {
@@ -120,11 +123,19 @@ internal static class RustIdentity
         {
             var key = certificate.GetECDsaPrivateKey() ?? throw new IOException("The phone link certificate has no ECDSA key this account can use.");
             if (key.KeySize != 256) throw new IOException("The phone link key is not a P-256 key.");
-            return SendIdentity.FromSigner(certificate.RawData, new CertificateSigner(key));
+            var signer = new CertificateSigner(key);
+            // A key that is gone, or that is not the certificate's, is found now and not at the first phone's handshake.
+            var probe = RandomNumberGenerator.GetBytes(32);
+            using var publicKey = certificate.GetECDsaPublicKey() ?? throw new IOException("The phone link certificate has no ECDSA public key.");
+            if (!publicKey.VerifyData(probe, signer.Sign(probe), HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence))
+            {
+                throw new IOException("The phone link key does not belong to its certificate.");
+            }
+            return SendIdentity.FromSigner(certificate.RawData, signer);
         }
         catch (Exception e) when (e is CryptographicException or SendFailure)
         {
-            throw new IOException($"The phone link key could not be opened: {e.Message}", e);
+            throw new IOException($"The phone link key could not be used: {e.Message}", e);
         }
     }
 }

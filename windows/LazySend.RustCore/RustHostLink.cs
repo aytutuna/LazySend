@@ -27,11 +27,11 @@ public sealed class RustHostLink : IHostLink
     private Timer? _watch;
     private bool _disposed;
 
-    private RustHostLink(SendPaths paths, ReceivedHistory guestHistory, string name, X509Certificate2 certificate)
+    private RustHostLink(SendPaths paths, ReceivedHistory guestHistory, string name, SendIdentity identity)
     {
         _settings = new SendSettings(paths);
         _guestHistory = guestHistory;
-        _identity = RustIdentity.From(certificate);
+        _identity = identity;
         DesktopName = name;
         Gallery = new IndexOf(this);
     }
@@ -40,9 +40,12 @@ public sealed class RustHostLink : IHostLink
     public static RustHostLink Open(SendPaths paths, ReceivedHistory guestHistory, string name, X509Certificate2 certificate) =>
         Open(paths, guestHistory, name, certificate, new WindowsPlatform());
 
-    internal static RustHostLink Open(SendPaths paths, ReceivedHistory guestHistory, string name, X509Certificate2 certificate, SendPlatform platform)
+    internal static RustHostLink Open(SendPaths paths, ReceivedHistory guestHistory, string name, X509Certificate2 certificate, SendPlatform platform) =>
+        Open(paths, guestHistory, name, RustIdentity.From(certificate), platform);
+
+    internal static RustHostLink Open(SendPaths paths, ReceivedHistory guestHistory, string name, SendIdentity identity, SendPlatform platform)
     {
-        var link = new RustHostLink(paths, guestHistory, name, certificate);
+        var link = new RustHostLink(paths, guestHistory, name, identity);
         var settings = new SendHostSettings(paths.RustDirectory, link._settings.ReceiveRoot, name);
         try
         {
