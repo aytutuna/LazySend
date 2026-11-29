@@ -628,6 +628,33 @@ public class LinkContractTests
         Assert.Single(rig.Host.Devices);
     }
 
+    private static byte[] ServedCertificate(int port)
+    {
+        using var client = new System.Net.Sockets.TcpClient("127.0.0.1", port);
+        using var tls = new System.Net.Security.SslStream(client.GetStream(), false, (_, _, _, _) => true);
+        tls.AuthenticateAsClient("test");
+        return tls.RemoteCertificate!.GetRawCertData();
+    }
+
+    [Fact]
+    public async Task ARenewedCertificateOfTheSameKeyIsServedFromThenOn()
+    {
+        await using var rig = await Rig.CreateAsync(Which.Rust, Which.CSharp);
+        var original = Rig.TestCertificate;
+        using var key = original.GetECDsaPrivateKey()!;
+        var request = new CertificateRequest("CN=renewed", key, HashAlgorithmName.SHA256);
+        using var renewed = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(900));
+        Assert.Equal(original.RawData, ServedCertificate(rig.Port));
+
+        rig.Host.ReplaceCertificate(renewed);
+
+        Assert.Equal(renewed.RawData, ServedCertificate(rig.Port));
+        using var other = new ECDsaCng(256);
+        var foreign = new CertificateRequest("CN=other", other, HashAlgorithmName.SHA256).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(9));
+        Assert.Throws<IOException>(() => rig.Host.ReplaceCertificate(foreign));
+        Assert.Equal(renewed.RawData, ServedCertificate(rig.Port));
+    }
+
     [Fact]
     public void AKeyThatIsGoneIsFoundWhenTheHostOpensNotAtTheFirstPhone()
     {

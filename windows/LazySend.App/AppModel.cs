@@ -106,7 +106,7 @@ public sealed partial class AppModel : IDisposable
             Host.ReplaceCertificate(certificate);
             _thumbprint = certificate.Thumbprint;
         }
-        catch (CryptographicException e)
+        catch (Exception e) when (e is CryptographicException or IOException)
         {
             System.Diagnostics.Trace.TraceWarning($"Could not renew the phone link certificate: {e.Message}");
         }

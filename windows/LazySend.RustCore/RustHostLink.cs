@@ -78,9 +78,17 @@ public sealed class RustHostLink : IHostLink
 
     public Task StopAsync() => Task.Run(() => _host.Stop());
 
-    // The certificate of the Rust core is made for a hundred years on its own key; there is nothing to renew.
+    /// <summary>Presents the renewed certificate to the phones that connect from now on. Its key must be the one the host was opened with.</summary>
     public void ReplaceCertificate(X509Certificate2 certificate)
     {
+        try
+        {
+            _identity.ReplaceCertificate(certificate.RawData);
+        }
+        catch (SendFailure e)
+        {
+            throw new IOException($"The renewed phone link certificate could not be taken into use: {e.Message}", e);
+        }
     }
 
     public PairingOffer OpenPairing(IReadOnlyList<string>? addresses = null)
