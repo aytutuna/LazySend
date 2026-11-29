@@ -1,3 +1,4 @@
+#if os(macOS)
 import CryptoKit
 import Foundation
 import XCTest
@@ -8,7 +9,7 @@ import XCTest
 // guest against the Swift host (LinkService), and the Swift phone client (LazySendKit) and the Mac's GuestService against the
 // Rust host, whose certificate is served through a signer. LAZY_CROSS_CLI names the example (cargo build -p lazy-send-link
 // --example cross in LazyKit/rust); without it these tests do nothing, and with LAZY_CROSS_REQUIRED=1 they fail instead.
-// CI sets it and counts the tests that ran, so a run with none fails.
+// CI sets it and counts the tests that ran, so a run with none fails. Child processes need macOS, so the iOS build leaves this file out.
 
 private let taken = ISO8601DateFormatter().date(from: "2026-03-15T10:20:30Z")!
 private let takenText = "2026-03-15T10:20:30Z"
@@ -411,3 +412,4 @@ final class RustCrossTests: XCTestCase {
         }
     }
 }
+#endif
