@@ -48,42 +48,23 @@ public class PairingUriTests
     }
 }
 
-public class PairingSessionTests
+public class ShortCodeTests
 {
-    private static readonly DateTimeOffset T0 = new(2026, 11, 11, 12, 0, 0, TimeSpan.Zero);
-
     [Fact]
-    public void TokenIsSixteenBytesAndWorksOnce()
+    public void ACodeIsReadInAnyCaseWithOrWithoutTheDashOrSpaces()
     {
-        var session = new PairingSession(T0);
-
-        Assert.Equal(16, Protocol.DecodeBase64Url(session.Token)!.Length);
-        Assert.Equal(PairingRedeemResult.Accepted, session.Redeem(session.Token, T0.AddMinutes(1)));
-        Assert.Equal(PairingRedeemResult.AlreadyUsed, session.Redeem(session.Token, T0.AddMinutes(1)));
+        Assert.Equal("7KQ2M9XD", ShortCode.Normalize("7kq2-m9xd"));
+        Assert.Equal("7KQ2M9XD", ShortCode.Normalize(" 7KQ2 M9XD "));
     }
 
     [Fact]
-    public void TokenExpiresAfterFiveMinutes()
+    public void ALetterOutsideTheAlphabetOrTheWrongLengthIsNoCode()
     {
-        var session = new PairingSession(T0);
-
-        Assert.Equal(PairingRedeemResult.Accepted, new PairingSession(T0, new byte[16]).Redeem(Protocol.EncodeBase64Url(new byte[16]), T0.AddMinutes(4.9)));
-        Assert.Equal(PairingRedeemResult.Expired, session.Redeem(session.Token, T0.AddMinutes(5)));
-        Assert.Equal(PairingSessionState.Expired, session.StateAt(T0.AddMinutes(5)));
-    }
-
-    [Fact]
-    public void FivePeerFailuresRefuseThatPeerOnly()
-    {
-        var session = new PairingSession(T0);
-        var peer = IPAddress.Parse("10.0.0.2");
-        for (int i = 0; i < PairingSession.MaxFailedAttempts; i++)
-        {
-            Assert.Equal(PairingRedeemResult.WrongToken, session.Redeem("bad", T0, peer));
-        }
-
-        Assert.Equal(PairingRedeemResult.Closed, session.Redeem(session.Token, T0, peer));
-        Assert.Equal(PairingRedeemResult.Accepted, session.Redeem(session.Token, T0, IPAddress.Parse("10.0.0.3")));
+        Assert.Null(ShortCode.Normalize("7KQ2-M9XI"));
+        Assert.Null(ShortCode.Normalize("7KQ2M9X"));
+        Assert.Null(ShortCode.Normalize("7KQ2M9XDD"));
+        Assert.Null(ShortCode.Normalize(null));
+        Assert.Null(ShortCode.Normalize(Protocol.EncodeBase64Url(new byte[16])));
     }
 }
 
@@ -99,18 +80,6 @@ public class ProtocolTests
         Assert.Null(Protocol.DecodeBase64Url("AA=="));
         Assert.Null(Protocol.DecodeBase64Url("A"));
         Assert.Null(Protocol.DecodeBase64Url("AB"));
-    }
-
-    [Fact]
-    public void ClipIsLeftOutWhenNotSetAndOldPeersAreStillRead()
-    {
-        Assert.DoesNotContain("clip", Protocol.ToJson(new ItemRequest(ItemKind.Text, Text: "x")));
-        Assert.Contains("\"clip\":true", Protocol.ToJson(new ItemRequest(ItemKind.Text, Text: "x", Clip: true)));
-        Assert.DoesNotContain("clip", Protocol.ToJson(new OutboxEntry("a", ItemKind.Text, Text: "x")));
-        Assert.Contains("\"clip\":true", Protocol.ToJson(new OutboxEntry("a", ItemKind.Text, Text: "x", Clip: true)));
-        Assert.True(Protocol.FromJson<ItemRequest>("""{"kind":"text","text":"x","clip":true}"""u8)!.Clip);
-        Assert.Null(Protocol.FromJson<ItemRequest>("""{"kind":"text","text":"x","later":1}"""u8)!.Clip);
-        Assert.True(Protocol.FromJson<OutboxEntry>("""{"id":"a","kind":"link","url":"https://alazy.app/","clip":true}"""u8)!.Clip);
     }
 
     [Fact]
@@ -167,39 +136,6 @@ public class TxtRecordTests
     public void EmptyNameLeavesTheKeyOut()
     {
         Assert.DoesNotContain(Protocol.TxtRecords("abcdef0123456789", " 	 ").Select(e => e.Key), key => key == Protocol.TxtNameKey);
-    }
-}
-
-public class HttpTests
-{
-    private static HttpParseResult Parse(string head) => LinkHttp.Parse(Encoding.Latin1.GetBytes(head));
-
-    [Fact]
-    public void ChunkedRequestsAreRefused()
-    {
-        var result = Parse("PUT /v1/items/x/data HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n");
-
-        Assert.Equal(HttpParseStatus.Invalid, result.Status);
-        Assert.Equal(501, result.ErrorStatus);
-    }
-
-    [Fact]
-    public void ReadsRangeAndOffsetHeaders()
-    {
-        var result = Parse("GET /v1/outbox/x/data HTTP/1.1\r\nHost: a\r\nRange: bytes=5-\r\nAuthorization: Bearer abc\r\n\r\n");
-
-        Assert.Equal(HttpParseStatus.Complete, result.Status);
-        Assert.Equal("bytes=5-", result.Head!.Header("range"));
-        Assert.Equal("abc", result.Head.BearerToken);
-    }
-
-    [Fact]
-    public void MalformedHeadsAreRefused()
-    {
-        Assert.Equal(400, Parse("GET / HTTP/1.1\r\n\r\n").ErrorStatus);
-        Assert.Equal(400, Parse("GET / HTTP/1.1\nHost: a\n\n").ErrorStatus);
-        Assert.Equal(400, Parse("PUT / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n").ErrorStatus);
-        Assert.Equal(505, Parse("GET / HTTP/2.0\r\nHost: a\r\n\r\n").ErrorStatus);
     }
 }
 
@@ -355,18 +291,6 @@ public class NetworkTests
     public void PrivateAddressesAreLocal(string address, bool local) => Assert.Equal(local, LocalNetworks.IsLocalAddress(IPAddress.Parse(address)));
 
     [Fact]
-    public async Task ServerAnswersOnTheAnyAddress()
-    {
-        await using var h = new Harness();
-        await using var any = new LinkServer(h.Certificate, h.Service.Router, new LinkRateLimiter());
-
-        int port = any.Start(0);
-
-        Assert.True(port > 0);
-        Assert.True(any.IsRunning);
-    }
-
-    [Fact]
     public void CertificateIsPinnedByItsKey()
     {
         using var certificate = SelfSignedCertificate.Create("PC");
@@ -420,38 +344,3 @@ public class FirewallTests
     public void PortsAreMatchedInListsAndRanges(string ports, bool expected) => Assert.Equal(expected, Firewall.PortMatches(ports, 52734));
 }
 
-public class PairingCodeTests
-{
-    [Fact]
-    public async Task CodeKeepsItsTokenWhenAddressesChange()
-    {
-        await using var h = new Harness();
-        var first = h.Service.OpenPairing(["192.168.1.5"]);
-
-        var later = h.Service.PairingCode(["192.168.1.5", "172.20.10.2"]);
-
-        Assert.Equal(first.Token, later!.Token);
-        Assert.Equal(["192.168.1.5", "172.20.10.2"], later.Addresses);
-        h.Service.ClosePairing();
-        Assert.Null(h.Service.PairingCode());
-    }
-}
-
-public class CertificateReplacementTests
-{
-    [Fact]
-    public async Task ReplacedCertificateServesNewConnections()
-    {
-        await using var h = new Harness();
-        using var first = await h.PairAsync();
-        using var renewed = SelfSignedCertificate.Create("renewed");
-
-        h.Service.ReplaceCertificate(renewed);
-
-        Assert.Equal(SpkiFingerprint.Of(renewed), h.Service.Fingerprint);
-        using var pinnedToNew = new Phone(h, SpkiFingerprint.Of(renewed), first.Id) { Secret = first.Secret };
-        using var response = await pinnedToNew.SendAsync(HttpMethod.Get, Protocol.HelloPath);
-        Assert.Equal(System.Net.HttpStatusCode.OK, response.StatusCode);
-        await Assert.ThrowsAsync<HttpRequestException>(() => first.SendAsync(HttpMethod.Get, Protocol.HelloPath));
-    }
-}

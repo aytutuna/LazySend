@@ -24,10 +24,8 @@ public sealed record SendPaths(string Settings, string State, string DefaultRece
     public string UsbFoldersFile => Path.Combine(State, "usb-folders.json");
     /// <summary>What the Rust core keeps: devices.json, history.json, outbox.json, incoming and index.</summary>
     public string RustDirectory => Path.Combine(State, "rust");
-    /// <summary>The texts and links this computer received as a guest while the Rust core ran, which keeps the host's history apart.</summary>
+    /// <summary>The texts and links this computer received as a guest, kept apart from the host's own history.</summary>
     public string GuestHistoryFile => Path.Combine(State, "guest-history.json");
-    /// <summary>Which core ran last, "csharp" or "rust" (see <see cref="StateMigration"/>).</summary>
-    public string LinkModeFile => Path.Combine(State, "link-mode.txt");
 }
 
 public sealed class SendSettingsFile
@@ -174,6 +172,20 @@ public static class FileNames
             }
         }
         return false;
+    }
+
+    /// <summary>Tags the file as coming from the internet zone, so SmartScreen and Office checks apply to what a phone sends (.exe, .lnk, .url…).</summary>
+    public static void MarkAsDownloaded(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        try
+        {
+            File.WriteAllText(path + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
+        }
+        catch (NotSupportedException)
+        {
+            // A file system without alternate streams.
+        }
     }
 
     /// <summary>The first of <c>name</c>, <c>name (2)</c>, <c>name (3)</c>… that does not exist in <paramref name="directory"/>.</summary>

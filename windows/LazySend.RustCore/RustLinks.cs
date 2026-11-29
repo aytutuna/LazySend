@@ -9,7 +9,7 @@ public static class RustLinks
     /// The host and the guest of the Rust core, on the state <see cref="StateMigration.ToRust"/> left in <paramref name="paths"/>.
     /// <paramref name="certificate"/> is the one the C# link serves, so the fingerprint phones pinned stays good. <paramref name="hosts"/> and <paramref name="pending"/> are the C# stores both cores use.
     /// </summary>
-    public static (IHostLink Host, IGuestLink Guest) Create(SendPaths paths, X509Certificate2 certificate, HostStore hosts, PendingSends pending, string appVersion)
+    public static (RustHostLink Host, RustGuestLink Guest) Create(SendPaths paths, X509Certificate2 certificate, HostStore hosts, PendingSends pending, string appVersion)
     {
         var guestHistory = new ReceivedHistory(paths.GuestHistoryFile);
         var host = RustHostLink.Open(paths, guestHistory, Environment.MachineName, certificate);

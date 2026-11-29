@@ -9,11 +9,11 @@ namespace LazySend.App.Services;
 internal static class LinkStart
 {
     /// <summary>Opens the link; tests replace it.</summary>
-    internal static Func<SendPaths, X509Certificate2, HostStore, PendingSends, string, (IHostLink Host, IGuestLink Guest)> Open { get; set; } =
+    internal static Func<SendPaths, X509Certificate2, HostStore, PendingSends, string, (RustHostLink Host, RustGuestLink Guest)> Open { get; set; } =
         RustLinks.Create;
 
     /// <summary>Throws <see cref="LinkStartException"/> when the link cannot start, with what failed and where the files are.</summary>
-    public static (IHostLink Host, IGuestLink Guest) Create(SendPaths paths, X509Certificate2 certificate, string appVersion)
+    public static (RustHostLink Host, RustGuestLink Guest) Create(SendPaths paths, X509Certificate2 certificate, string appVersion)
     {
         var hosts = new HostStore(Path.Combine(paths.Settings, "hosts.json"));
         var pending = new PendingSends(paths.PendingFile);

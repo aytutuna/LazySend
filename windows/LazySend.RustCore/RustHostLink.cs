@@ -2,7 +2,6 @@ using System.Security.Cryptography.X509Certificates;
 using LazySend.Core;
 using uniffi.lazy_link_ffi;
 using LinkException = LazySend.Core.LinkException;
-using PairingSession = LazySend.Core.PairingSession;
 
 namespace LazySend.RustCore;
 
@@ -11,7 +10,7 @@ namespace LazySend.RustCore;
 /// is the C# setting, so both cores read one. Calls into the core that wait run on the thread pool, so the
 /// UI thread that asks never waits on a continuation that wants it.
 /// </summary>
-public sealed class RustHostLink : IHostLink
+public sealed class RustHostLink : IAsyncDisposable
 {
     private static readonly TimeSpan OutboxPoll = TimeSpan.FromSeconds(1);
 
@@ -97,7 +96,7 @@ public sealed class RustHostLink : IHostLink
         try
         {
             var offer = _host.OpenPairing([.. addresses ?? LocalNetworks.PairingAddresses()]);
-            _pairingExpires = DateTimeOffset.UtcNow + PairingSession.Lifetime;
+            _pairingExpires = DateTimeOffset.UtcNow + ShortCode.Lifetime;
             return OfferOf(offer);
         }
         catch (SendFailure e)

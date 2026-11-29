@@ -50,11 +50,9 @@ jobs:
       - name: Build the Rust link core
         shell: bash
         run: bash scripts/rust_link_build.sh kit .scratch/rust-link x64 arm64
-      # The app and its tests run on the Rust core in .scratch/rust-link/x64; the RustLink tests also check the adapters against it.
+      # The app, the adapters and their tests all run on the Rust core in .scratch/rust-link/x64.
       - name: Test
         run: dotnet test windows\LazySend.sln
-      - name: Rust link core through its bindings and adapters
-        run: dotnet test windows\LazySend.RustLink.Tests
 
   android:
     runs-on: ubuntu-latest

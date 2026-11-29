@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Windows.Threading;
 using LazySend.App.Services;
 using LazySend.Core;
+using LazySend.RustCore;
 
 namespace LazySend.App;
 
@@ -39,8 +40,8 @@ public sealed partial class AppModel : IDisposable
     }
 
     public SendPaths Paths { get; }
-    public IHostLink Host { get; }
-    public IGuestLink Guest { get; }
+    public RustHostLink Host { get; }
+    public RustGuestLink Guest { get; }
 
     public AppSettings Settings { get; }
 

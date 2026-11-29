@@ -1,7 +1,6 @@
 using LazySend.Core;
 using uniffi.lazy_link_ffi;
 using LinkException = LazySend.Core.LinkException;
-using PairingSession = LazySend.Core.PairingSession;
 
 namespace LazySend.RustCore;
 
@@ -11,7 +10,7 @@ namespace LazySend.RustCore;
 /// guest-index. A host that does not answer is tried again quietly, a little later each time; one that no longer
 /// knows this computer is dropped.
 /// </summary>
-public sealed class RustGuestLink : IGuestLink
+public sealed class RustGuestLink : IDisposable
 {
     private static readonly TimeSpan LastRetry = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan GalleryHold = TimeSpan.FromSeconds(12);
@@ -115,7 +114,7 @@ public sealed class RustGuestLink : IGuestLink
 
     public Task<GuestHost> PairWithCodeAsync(NearbyHost host, string code, Func<string, Task<bool>> confirm, CancellationToken cancellation)
     {
-        string canonical = PairingSession.NormalizeShortCode(code)
+        string canonical = ShortCode.Normalize(code)
                            ?? throw new LinkException(403, ErrorCode.TokenInvalid, "A code is 8 letters and digits, like 7KQ2-M9XD.");
         return PairAsync(host.Id, host.Name, host.Addresses, cancellation, async info =>
         {
@@ -132,7 +131,7 @@ public sealed class RustGuestLink : IGuestLink
     private async Task<GuestHost> PairAsync(string hostId, string fallbackName, IReadOnlyList<string> addresses, CancellationToken cancellation,
                                             Func<SendGuestInfo, Task<SendHostRecord>> pair)
     {
-        var info = new SendGuestInfo(_guestId, PairedDeviceStore.CleanName(_guestName), "windows", _appVersion);
+        var info = new SendGuestInfo(_guestId, DeviceText.CleanName(_guestName), "windows", _appVersion);
         // The host replaces the secret as it answers; a watcher still polling with the old one would be refused and take the host off the list.
         StopWatching(hostId);
         try
@@ -161,7 +160,7 @@ public sealed class RustGuestLink : IGuestLink
             await ForgetAtAsync(record).ConfigureAwait(false);
             throw new LinkException(502, "badResponse", "Another computer answered than the one chosen.");
         }
-        string name = PairedDeviceStore.CleanName(record.Name);
+        string name = DeviceText.CleanName(record.Name);
         var host = new GuestHost
         {
             Id = record.Id,
@@ -237,8 +236,11 @@ public sealed class RustGuestLink : IGuestLink
 
     public async Task SendFileAsync(string hostId, string path, IProgress<long>? progress, CancellationToken cancellation, bool clip = false)
     {
-        var request = HostSender.FileRequest(path) with { SendId = Protocol.NewSendId(), Clip = clip ? true : null };
-        var send = new PendingSend(hostId, request.SendId!, Path.GetFullPath(path), request.Size!.Value, request.Modified!.Value, request.Sha256!);
+        // What the file is when the send starts, so a run after a restart can tell that it changed.
+        var info = new FileInfo(path);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var send = new PendingSend(hostId, Protocol.NewSendId(), Path.GetFullPath(path), stream.Length, info.LastWriteTimeUtc,
+                                   Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(stream)));
         await SendPendingAsync(send, progress, cancellation, clip).ConfigureAwait(false);
     }
 
@@ -339,7 +341,7 @@ public sealed class RustGuestLink : IGuestLink
     private void Remember(string hostId, SendHostRecord learned)
     {
         if (_hosts.Find(hostId) is not { } host) return;
-        string name = PairedDeviceStore.CleanName(learned.Name);
+        string name = DeviceText.CleanName(learned.Name);
         var merged = HostStore.MergeAddresses(learned.Addresses, host.Addresses);
         if (host.LastAddress == learned.LastAddress && host.Port == learned.Port && merged.SequenceEqual(host.Addresses) && (name.Length == 0 || name == host.Name)) return;
         _hosts.Update(hostId, h =>
@@ -561,6 +563,7 @@ public sealed class RustGuestLink : IGuestLink
     {
         lock (_gate)
         {
+            if (_disposed) return;
             _disposed = true;
             foreach (var watch in _watching.Values) watch.Cancel();
         }

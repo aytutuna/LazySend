@@ -4,7 +4,6 @@ using System.Security.Cryptography.X509Certificates;
 using LazySend.Core;
 using uniffi.lazy_link_ffi;
 using LinkException = LazySend.Core.LinkException;
-using PairingSession = LazySend.Core.PairingSession;
 
 namespace LazySend.RustCore;
 

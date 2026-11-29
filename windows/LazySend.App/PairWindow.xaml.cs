@@ -154,7 +154,7 @@ public partial class PairWindow : Window
             // The prompt must be seen even when the app sits in the tray.
             if (Owner is MainWindow main) main.ShowAndActivate();
             _answer = answer;
-            ApprovalText.Text = PairedDeviceStore.ApprovalText(request, match);
+            ApprovalText.Text = DeviceText.ApprovalText(request, match);
             ApprovalCard.Visibility = Visibility.Visible;
             Activate();
         });

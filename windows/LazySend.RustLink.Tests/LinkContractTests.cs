@@ -5,17 +5,10 @@ using LazySend.Core;
 using LazySend.RustCore;
 using uniffi.lazy_link_ffi;
 using LinkException = LazySend.Core.LinkException;
-using PairingSession = LazySend.Core.PairingSession;
 
 namespace LazySend.RustLink.Tests;
 
-public enum Which
-{
-    CSharp,
-    Rust,
-}
-
-/// <summary>A host and a guest over loopback, each on the C# core or the Rust one, with a folder of their own.</summary>
+/// <summary>A host and a guest over loopback on the Rust core, each with a folder of its own.</summary>
 internal sealed class Rig : IAsyncDisposable
 {
     private sealed class Platform(Rig rig) : SendPlatform
@@ -26,15 +19,13 @@ internal sealed class Rig : IAsyncDisposable
         public bool AllowPeer(string address) => true;
     }
 
-    private static readonly Lazy<System.Security.Cryptography.X509Certificates.X509Certificate2> Certificate = new(() => SelfSignedCertificate.Create("test"));
+    private static readonly Lazy<X509Certificate2> Certificate = new(() => SelfSignedCertificate.Create("test"));
 
-    public static System.Security.Cryptography.X509Certificates.X509Certificate2 TestCertificate => Certificate.Value;
+    public static X509Certificate2 TestCertificate => Certificate.Value;
 
-    /// <summary>The identity the Rust host serves; the certificate's own when none is given.</summary>
+    /// <summary>The identity the host serves; the certificate's own when none is given.</summary>
     public SendIdentity? HostIdentity;
 
-    private readonly Which _hostCore;
-    private readonly Which _guestCore;
     public readonly string Root = Path.Combine(Path.GetTempPath(), "lazysend-contract-" + Guid.NewGuid().ToString("N"));
     public readonly SendPaths HostPaths;
     public readonly SendPaths GuestPaths;
@@ -43,8 +34,8 @@ internal sealed class Rig : IAsyncDisposable
     public string? GuestRoot;
     public TimeSpan Retry = TimeSpan.FromMilliseconds(200);
 
-    public IHostLink Host = null!;
-    public IGuestLink Guest = null!;
+    public RustHostLink Host = null!;
+    public RustGuestLink Guest = null!;
     public int Port;
 
     public readonly ConcurrentQueue<ReceivedItem> HostTexts = new();
@@ -56,17 +47,17 @@ internal sealed class Rig : IAsyncDisposable
     public readonly ConcurrentQueue<PairedDevice> Paired = new();
     public int OutboxChanges;
 
-    private Rig(Which host, Which guest)
+    private Rig()
     {
-        _hostCore = host;
-        _guestCore = guest;
         HostPaths = new SendPaths(Path.Combine(Root, "host", "settings"), Path.Combine(Root, "host", "state"), Path.Combine(Root, "host", "received"));
         GuestPaths = new SendPaths(Path.Combine(Root, "guest", "settings"), Path.Combine(Root, "guest", "state"), Path.Combine(Root, "guest", "received"));
     }
 
-    public static async Task<Rig> CreateAsync(Which host, Which guest)
+    public static async Task<Rig> CreateAsync() => await CreateWithIdentityAsync(null);
+
+    public static async Task<Rig> CreateWithIdentityAsync(SendIdentity? identity)
     {
-        var rig = new Rig(host, guest);
+        var rig = new Rig { HostIdentity = identity };
         rig.OpenHost();
         rig.OpenGuest();
         await Task.CompletedTask;
@@ -75,30 +66,12 @@ internal sealed class Rig : IAsyncDisposable
 
     public void OpenHost()
     {
-        if (_hostCore == Which.CSharp)
-        {
-            var service = new LinkService(HostPaths, Certificate.Value, new LinkServerOptions(), freeSpace: _ => FreeBytes);
-            service.Router.DesktopName = () => "Test PC";
-            Host = new CsHostLink(service);
-        }
-        else
-        {
-            Host = RustHostLink.Open(HostPaths, new ReceivedHistory(HostPaths.GuestHistoryFile), "Test PC", HostIdentity ?? RustIdentity.From(Certificate.Value), new Platform(this));
-        }
+        Host = RustHostLink.Open(HostPaths, new ReceivedHistory(HostPaths.GuestHistoryFile), "Test PC", HostIdentity ?? RustIdentity.From(Certificate.Value), new Platform(this));
         Host.TextReceived += (_, item) => HostTexts.Enqueue(item);
         Host.FileReceived += (_, file) => HostFiles.Enqueue(file);
         Host.DevicePaired += (_, device) => Paired.Enqueue(device);
         Host.OutboxChanged += (_, _) => Interlocked.Increment(ref OutboxChanges);
         Port = Host.Start(0);
-    }
-
-    public static async Task<Rig> CreateWithIdentityAsync(Which guest, SendIdentity identity)
-    {
-        var rig = new Rig(Which.Rust, guest) { HostIdentity = identity };
-        rig.OpenHost();
-        rig.OpenGuest();
-        await Task.CompletedTask;
-        return rig;
     }
 
     public async Task RestartHostAsync()
@@ -113,16 +86,8 @@ internal sealed class Rig : IAsyncDisposable
         var pending = new PendingSends(GuestPaths.PendingFile);
         var settings = new SendSettings(GuestPaths);
         if (GuestRoot is not null) settings.ReceiveRoot = GuestRoot;
-        if (_guestCore == Which.CSharp)
-        {
-            var service = new GuestService(hosts, new ReceivedHistory(GuestPaths.HistoryFile), settings, pending, GuestId, "Test Guest", "1.0");
-            Guest = new CsGuestLink(service);
-        }
-        else
-        {
-            Guest = new RustGuestLink(hosts, pending, new ReceivedHistory(GuestPaths.GuestHistoryFile), () => [], () => GuestRoot ?? settings.ReceiveRoot,
-                                      GuestPaths.GuestIndexDirectory, GuestId, "Test Guest", "1.0") { FirstRetry = Retry };
-        }
+        Guest = new RustGuestLink(hosts, pending, new ReceivedHistory(GuestPaths.GuestHistoryFile), () => [], () => GuestRoot ?? settings.ReceiveRoot,
+                                  GuestPaths.GuestIndexDirectory, GuestId, "Test Guest", "1.0") { FirstRetry = Retry };
         Guest.TextReceived += (_, item) => GuestTexts.Enqueue(item);
         Guest.FileReceived += (_, file) => GuestFiles.Enqueue(file);
         Guest.Failed += (_, text) => GuestFailures.Enqueue(text);
@@ -136,8 +101,6 @@ internal sealed class Rig : IAsyncDisposable
         Guest.Start();
         return await Guest.PairWithLinkAsync(PairingUri.Parse(offer.Text), _ => { }, CancellationToken.None);
     }
-
-    public string ReceivedBy(IReadOnlyList<ReceivedFile> files) => files.Single().Path;
 
     public static byte[] Pattern(long length)
     {
@@ -182,28 +145,13 @@ internal sealed class Rig : IAsyncDisposable
     }
 }
 
-/// <summary>
-/// The same scenarios on each pairing of cores: what the app sees of the link must not depend on which core runs it.
-/// </summary>
+/// <summary>What the app sees of the link, on the Rust core, host and guest over loopback.</summary>
 public class LinkContractTests
 {
-    public static IEnumerable<object[]> Cores =>
-    [
-        [Which.CSharp, Which.CSharp],
-        [Which.Rust, Which.Rust],
-        [Which.Rust, Which.CSharp],
-        [Which.CSharp, Which.Rust],
-    ];
-
-    public static IEnumerable<object[]> Guests => [[Which.CSharp], [Which.Rust]];
-
-    public static IEnumerable<object[]> Hosts => [[Which.CSharp], [Which.Rust]];
-
-    [Theory]
-    [MemberData(nameof(Cores))]
-    public async Task APairingByTheCodeInTheQrIsAskedAboutAndKept(Which host, Which guest)
+    [Fact]
+    public async Task APairingByTheCodeInTheQrIsAskedAboutAndKept()
     {
-        await using var rig = await Rig.CreateAsync(host, guest);
+        await using var rig = await Rig.CreateAsync();
         PairRequest? asked = null;
         string? match = null;
         rig.Host.ApprovePairing = (request, digits, _) =>
@@ -237,11 +185,10 @@ public class LinkContractTests
         Assert.Matches("^[0-9A-Z]{4}-[0-9A-Z]{4}$", offer.ShortCodeText);
     }
 
-    [Theory]
-    [MemberData(nameof(Cores))]
-    public async Task APairingByTheShortCodeShowsTheDigitsBeforeTheCodeIsSent(Which host, Which guest)
+    [Fact]
+    public async Task APairingByTheShortCodeShowsTheDigitsBeforeTheCodeIsSent()
     {
-        await using var rig = await Rig.CreateAsync(host, guest);
+        await using var rig = await Rig.CreateAsync();
         string? approvedWith = null;
         rig.Host.ApprovePairing = (_, digits, _) =>
         {
@@ -264,11 +211,10 @@ public class LinkContractTests
         Assert.Equal(offer.MatchCode, approvedWith);
     }
 
-    [Theory]
-    [MemberData(nameof(Cores))]
-    public async Task ADigitMismatchOrADeclinePairsNothing(Which host, Which guest)
+    [Fact]
+    public async Task ADigitMismatchOrADeclinePairsNothing()
     {
-        await using var rig = await Rig.CreateAsync(host, guest);
+        await using var rig = await Rig.CreateAsync();
         rig.Host.ApprovePairing = (_, _, _) => Task.FromResult(false);
         var offer = rig.Host.OpenPairing(["127.0.0.1"]);
         rig.Guest.Start();
@@ -285,11 +231,10 @@ public class LinkContractTests
         await Assert.ThrowsAsync<LinkException>(() => rig.Guest.PairWithCodeAsync(nearby, "nope", _ => Task.FromResult(true), CancellationToken.None));
     }
 
-    // The C# server cancels the question only when its 120 seconds are over; the Rust host also does when the phone hangs up.
     [Fact]
     public async Task TheApprovalDialogIsToldAtOnceWhenThePhoneHangsUp()
     {
-        await using var rig = await Rig.CreateAsync(Which.Rust, Which.CSharp);
+        await using var rig = await Rig.CreateAsync();
         var asked = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var closed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         rig.Host.ApprovePairing = async (request, _, cancellation) =>
@@ -306,25 +251,30 @@ public class LinkContractTests
             return false;
         };
         var offer = rig.Host.OpenPairing(["127.0.0.1"]);
-        using var client = new LinkClient("127.0.0.1", rig.Port, offer.Code.FingerprintBytes, null);
-        using var hangUp = new CancellationTokenSource();
-        var pairing = client.PairAsync(offer.Code.Token, Protocol.NewId(), "Hurried Phone", "ios", "1.0", hangUp.Token);
+        // A phone that asks to pair over a connection of its own, and then drops it.
+        using var phone = new System.Net.Sockets.TcpClient("127.0.0.1", rig.Port);
+        using var tls = new System.Net.Security.SslStream(phone.GetStream(), false, (_, _, _, _) => true);
+        await tls.AuthenticateAsClientAsync("test");
+        byte[] body = System.Text.Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(
+            new PairRequest(offer.Code.Token, Protocol.NewId(), "Hurried Phone", "ios", "1.0"), Protocol.Json));
+        byte[] head = System.Text.Encoding.ASCII.GetBytes($"POST {Protocol.PairPath} HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\n\r\n");
+        await tls.WriteAsync(head);
+        await tls.WriteAsync(body);
+        await tls.FlushAsync();
 
         Assert.Equal("Hurried Phone", await asked.Task.WaitAsync(TimeSpan.FromSeconds(20)));
         Assert.Equal(1, rig.Host.AwaitingApproval);
-        hangUp.Cancel();
+        phone.Client.Close();
 
         Assert.True(await closed.Task.WaitAsync(TimeSpan.FromSeconds(20)));
-        await Assert.ThrowsAnyAsync<Exception>(() => pairing);
         await Rig.Until(() => rig.Host.AwaitingApproval == 0, 20, "the count of waiting phones to fall");
         Assert.Empty(rig.Host.Devices);
     }
 
-    [Theory]
-    [MemberData(nameof(Cores))]
-    public async Task TextsLinksAndFilesGoFromTheGuestToTheHost(Which host, Which guest)
+    [Fact]
+    public async Task TextsLinksAndFilesGoFromTheGuestToTheHost()
     {
-        await using var rig = await Rig.CreateAsync(host, guest);
+        await using var rig = await Rig.CreateAsync();
         await rig.PairAsync();
         string source = rig.MakeFile("photo.bin", 3 * 1024 * 1024 + 17);
         var progress = new List<long>();
@@ -350,11 +300,10 @@ public class LinkContractTests
         Assert.Equal(rig.Host.History.Last().Received, texts[0].Received);
     }
 
-    [Theory]
-    [MemberData(nameof(Cores))]
-    public async Task WhatTheHostQueuesIsTakenByTheGuestAndLeavesTheOutbox(Which host, Which guest)
+    [Fact]
+    public async Task WhatTheHostQueuesIsTakenByTheGuestAndLeavesTheOutbox()
     {
-        await using var rig = await Rig.CreateAsync(host, guest);
+        await using var rig = await Rig.CreateAsync();
         await rig.PairAsync();
         string source = rig.MakeFile("report.bin", 1024 * 1024 + 5);
 
@@ -378,15 +327,13 @@ public class LinkContractTests
         Assert.True(await Rig.Until(() => rig.Guest.IsReachable(rig.Host.DesktopId)));
     }
 
-    [Theory]
-    [MemberData(nameof(Hosts))]
-    public async Task AnItemTakenBackOutOfTheOutboxIsGoneAndTheListSaysSo(Which host)
+    [Fact]
+    public async Task AnItemTakenBackOutOfTheOutboxIsGoneAndTheListSaysSo()
     {
-        await using var rig = await Rig.CreateAsync(host, Which.CSharp);
-        rig.Host.ApprovePairing = (_, _, _) => Task.FromResult(true);
-        var offer = rig.Host.OpenPairing(["127.0.0.1"]);
-        using var client = new LinkClient("127.0.0.1", rig.Port, offer.Code.FingerprintBytes, null);
-        await client.PairAsync(offer.Code.Token, rig.GuestId, "Phone", "android", "1.0", CancellationToken.None);
+        await using var rig = await Rig.CreateAsync();
+        await rig.PairAsync();
+        // Nobody takes what is queued: the phone has gone.
+        rig.Guest.Dispose();
         int before = rig.OutboxChanges;
 
         var item = rig.Host.QueueText(rig.GuestId, "never taken", clip: false);
@@ -401,11 +348,10 @@ public class LinkContractTests
         Assert.Throws<ArgumentException>(() => rig.Host.QueueLink(rig.GuestId, "ftp://nope", clip: false));
     }
 
-    [Theory]
-    [MemberData(nameof(Cores))]
-    public async Task ForgettingTheHostTellsItAndDropsItHere(Which host, Which guest)
+    [Fact]
+    public async Task ForgettingTheHostTellsItAndDropsItHere()
     {
-        await using var rig = await Rig.CreateAsync(host, guest);
+        await using var rig = await Rig.CreateAsync();
         await rig.PairAsync();
         int changes = 0;
         rig.Guest.HostsChanged += (_, _) => Interlocked.Increment(ref changes);
@@ -417,11 +363,10 @@ public class LinkContractTests
         await Rig.Until(() => rig.Host.Devices.Count == 0, 20, "the host to forget this computer");
     }
 
-    [Theory]
-    [MemberData(nameof(Cores))]
-    public async Task AFullDiskIsRefusedWithTheSameWords(Which host, Which guest)
+    [Fact]
+    public async Task AFullDiskIsRefusedWithTheSameWords()
     {
-        await using var rig = await Rig.CreateAsync(host, guest);
+        await using var rig = await Rig.CreateAsync();
         await rig.PairAsync();
         string source = rig.MakeFile("big.bin", 2 * 1024 * 1024);
         rig.FreeBytes = 1024;
@@ -430,15 +375,14 @@ public class LinkContractTests
 
         Assert.Equal(507, refused.Status);
         Assert.Equal(ErrorCode.DiskFull, refused.Code);
-        Assert.Equal(LinkError.DiskFull.Message, refused.Message);
+        Assert.Equal("This computer is almost out of disk space.", refused.Message);
         Assert.Empty(rig.Guest.WaitingPaths);
     }
 
-    [Theory]
-    [MemberData(nameof(Guests))]
-    public async Task ACancelledSendStopsWhereItIsAndLeavesNothingToResume(Which guest)
+    [Fact]
+    public async Task ACancelledSendStopsWhereItIsAndLeavesNothingToResume()
     {
-        await using var rig = await Rig.CreateAsync(Which.Rust, guest);
+        await using var rig = await Rig.CreateAsync();
         await rig.PairAsync();
         string source = rig.MakeFile("long.bin", 48 * 1024 * 1024);
         using var cancel = new CancellationTokenSource();
@@ -457,11 +401,10 @@ public class LinkContractTests
         Assert.Empty(new PendingSends(rig.GuestPaths.PendingFile).Sends);
     }
 
-    [Theory]
-    [MemberData(nameof(Cores))]
-    public async Task AnUnfinishedSendCarriesOnAfterTheAppIsRestarted(Which host, Which guest)
+    [Fact]
+    public async Task AnUnfinishedSendCarriesOnAfterTheAppIsRestarted()
     {
-        await using var rig = await Rig.CreateAsync(host, guest);
+        await using var rig = await Rig.CreateAsync();
         var kept = await rig.PairAsync();
         string source = rig.MakeFile("movie.bin", 40 * 1024 * 1024 + 3);
         var enough = new TaskCompletionSource();
@@ -491,11 +434,10 @@ public class LinkContractTests
         Assert.Empty(new PendingSends(rig.GuestPaths.PendingFile).Sends);
     }
 
-    [Theory]
-    [MemberData(nameof(Guests))]
-    public async Task AnItemQueuedAfterAGuestStoppedIsTakenOnceByTheNextRun(Which guest)
+    [Fact]
+    public async Task AnItemQueuedAfterAGuestStoppedIsTakenOnceByTheNextRun()
     {
-        await using var rig = await Rig.CreateAsync(Which.Rust, guest);
+        await using var rig = await Rig.CreateAsync();
         await rig.PairAsync();
         await Rig.Until(() => rig.Guest.IsReachable(rig.Host.DesktopId));
         rig.Guest.Dispose();
@@ -512,11 +454,10 @@ public class LinkContractTests
         Assert.Single(rig.GuestTexts);
     }
 
-    [Theory]
-    [MemberData(nameof(Hosts))]
-    public async Task WhatTheHostReceivedIsStillThereAfterItRestarts(Which host)
+    [Fact]
+    public async Task WhatTheHostReceivedIsStillThereAfterItRestarts()
     {
-        await using var rig = await Rig.CreateAsync(host, Which.Rust);
+        await using var rig = await Rig.CreateAsync();
         await rig.PairAsync();
         await rig.Guest.SendTextAsync(rig.Host.DesktopId, "remember me", CancellationToken.None);
         await Rig.Until(() => rig.HostTexts.FirstOrDefault());
@@ -530,11 +471,10 @@ public class LinkContractTests
         Assert.Contains(rig.Host.Pending(rig.GuestId), i => i.Text == "waiting for a restart" || rig.GuestTexts.Any(t => t.Text == i.Text));
     }
 
-    [Theory]
-    [MemberData(nameof(Guests))]
-    public async Task AFolderThatCannotBeUsedIsReportedOnceAndTheItemStaysQueued(Which guest)
+    [Fact]
+    public async Task AFolderThatCannotBeUsedIsReportedOnceAndTheItemStaysQueued()
     {
-        await using var rig = await Rig.CreateAsync(Which.Rust, guest);
+        await using var rig = await Rig.CreateAsync();
         string blocker = Path.Combine(rig.Root, "a file");
         Directory.CreateDirectory(rig.Root);
         File.WriteAllText(blocker, "not a folder");
@@ -566,11 +506,10 @@ public class LinkContractTests
         Assert.Equal(Rig.Sha(source), Rig.Sha(file.Path));
     }
 
-    [Theory]
-    [MemberData(nameof(Guests))]
-    public async Task AHostThatMovedIsFoundAgainThroughItsAnnouncement(Which guest)
+    [Fact]
+    public async Task AHostThatMovedIsFoundAgainThroughItsAnnouncement()
     {
-        await using var rig = await Rig.CreateAsync(Which.Rust, guest);
+        await using var rig = await Rig.CreateAsync();
         await rig.PairAsync();
         await Rig.Until(() => rig.Guest.IsReachable(rig.Host.DesktopId));
         await rig.Host.StopAsync();
@@ -584,11 +523,10 @@ public class LinkContractTests
         Assert.Equal(port, rig.Guest.FindHost(rig.Host.DesktopId)!.Port);
     }
 
-    [Theory]
-    [MemberData(nameof(Cores))]
-    public async Task AGuestTheHostForgotIsDroppedWhenItAsksAgain(Which host, Which guest)
+    [Fact]
+    public async Task AGuestTheHostForgotIsDroppedWhenItAsksAgain()
     {
-        await using var rig = await Rig.CreateAsync(host, guest);
+        await using var rig = await Rig.CreateAsync();
         await rig.PairAsync();
         rig.Host.RemoveDevice(rig.GuestId);
         await Rig.Until(() => rig.Host.Devices.Count == 0, 20, "the host to drop the guest");
@@ -610,13 +548,12 @@ public class LinkContractTests
             Interlocked.Increment(ref _calls) == 1 ? throw new SendFailure.Invalid("the key is not there just now") : real.Sign(message);
     }
 
-    [Theory]
-    [MemberData(nameof(Guests))]
-    public async Task ASignatureThatFailsEndsOnlyThatConnection(Which guest)
+    [Fact]
+    public async Task ASignatureThatFailsEndsOnlyThatConnection()
     {
         var certificate = Rig.TestCertificate;
         var signer = new FailsOnce(new CertificateSigner(certificate.GetECDsaPrivateKey()!));
-        await using var rig = await Rig.CreateWithIdentityAsync(guest, SendIdentity.FromSigner(certificate.RawData, signer));
+        await using var rig = await Rig.CreateWithIdentityAsync(SendIdentity.FromSigner(certificate.RawData, signer));
         rig.Host.ApprovePairing = (_, _, _) => Task.FromResult(true);
         var offer = rig.Host.OpenPairing(["127.0.0.1"]);
         rig.Guest.Start();
@@ -639,7 +576,7 @@ public class LinkContractTests
     [Fact]
     public async Task ARenewedCertificateOfTheSameKeyIsServedFromThenOn()
     {
-        await using var rig = await Rig.CreateAsync(Which.Rust, Which.CSharp);
+        await using var rig = await Rig.CreateAsync();
         var original = Rig.TestCertificate;
         using var key = original.GetECDsaPrivateKey()!;
         var request = new CertificateRequest("CN=renewed", key, HashAlgorithmName.SHA256);

@@ -174,7 +174,7 @@ public sealed class PhoneImporter(IReceivedIndex index, Func<string> receiveRoot
             }
             string path = Path.Combine(directory, FileNames.Unique(directory, FileNames.Clean(item.Name)));
             File.Move(part, path);
-            Inbox.MarkAsDownloaded(path);
+            FileNames.MarkAsDownloaded(path);
             if (item.Date.Year is >= 1980 and <= 2100) File.SetLastWriteTimeUtc(path, item.Date.UtcDateTime);
             return written;
         }
