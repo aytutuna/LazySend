@@ -129,7 +129,10 @@ class GuestOnRustTest {
         val photo = File(dir, "${prefix}pc.jpg").also { it.writeBytes(jpeg(5)); it.setLastModified(taken) }
         peer.host.queueFile(phone, photo.path, "image/jpeg", "pc-library:1", taken, false)
 
-        assertEquals(4, receiver.collect(pc, 0))
+        val large = File(dir, "${prefix}large.bin").also { f -> f.outputStream().buffered().use { out -> repeat(6) { out.write(ByteArray(1024 * 1024) { b -> (b + it).toByte() }) } } }
+        peer.host.queueFile(phone, large.path, null, null, null, false)
+
+        assertEquals(5, receiver.collect(pc, 0))
         assertTrue(timeline.entries.value.any { it.title == "a note from the computer" && it.kind == EntryKind.Text })
         assertTrue(timeline.entries.value.any { it.title == "https://example.com/from-pc" && it.kind == EntryKind.Link })
         val entry = timeline.entries.value.single { it.title == doc.name }
@@ -138,6 +141,8 @@ class GuestOnRustTest {
         val saved = media.rows().single { it.name == doc.name }
         assertTrue(saved.folder, saved.folder.startsWith("Download/Lazy Send/"))
         assertEquals(sha256(doc), sha256(File(dir, "copy").also { c -> context.contentResolver.openInputStream(saved.uri)!!.use { i -> c.outputStream().use { i.copyTo(it) } } }))
+        waitUntil("the large file") { media.rows().any { it.name == large.name } }
+        assertEquals(sha256(large), sha256(File(dir, "copy2").also { c -> context.contentResolver.openInputStream(media.rows().single { it.name == large.name }.uri)!!.use { i -> c.outputStream().use { i.copyTo(it) } } }))
         val picture = media.rows().single { it.name == photo.name }
         assertTrue(picture.folder, picture.folder.endsWith("/Gallery/2021-03/"))
         val got = if (picture.taken > 0) picture.taken else picture.modifiedMs
@@ -161,7 +166,7 @@ class GuestOnRustTest {
         assertTrue(links.current.value.containsKey(pc.id))
     }
 
-    // Run by hand against the Rust host of the Windows app (scripts/android_windows_host.sh): the pairing link names this PC's host.
+    // Run by hand against the Rust host of the Windows app (scripts/android_windows_host.mjs): the pairing link names this PC's host.
     @Test
     fun theWindowsHostPairsAndExchangesFiles() {
         val link = InstrumentationRegistry.getArguments().getString("windowsLink")
