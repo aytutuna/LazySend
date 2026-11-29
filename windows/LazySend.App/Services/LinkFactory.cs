@@ -34,9 +34,7 @@ internal static class LinkFactory
                 StateMigration.ToRust(paths);
                 return OpenRust(paths, certificate, hosts, pending, appVersion);
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException
-                                          or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException
-                                          or DllNotFoundException or BadImageFormatException)
+            catch (Exception e) when (RustCouldNotStart(e))
             {
                 rustFailed = true;
                 Log(paths, "The Rust phone link could not start", e);
@@ -61,9 +59,7 @@ internal static class LinkFactory
                     {
                         return OpenRust(paths, certificate, hosts, pending, appVersion);
                     }
-                    catch (Exception again) when (again is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException
-                                                      or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException
-                                                      or DllNotFoundException or BadImageFormatException)
+                    catch (Exception again) when (RustCouldNotStart(again))
                     {
                         Log(paths, "The Rust phone link could not start", again);
                     }
@@ -77,6 +73,15 @@ internal static class LinkFactory
         var guest = new GuestService(hosts, service.History, service.Settings, pending, service.Devices.DesktopId, Environment.MachineName, appVersion);
         return (new CsHostLink(service), new CsGuestLink(guest));
     }
+
+    /// <summary>
+    /// What a Rust core that cannot start throws: its state, its key, or its native library (a library that is missing or is not
+    /// the right one comes out of the binding's static constructor as a <see cref="TypeInitializationException"/>).
+    /// </summary>
+    private static bool RustCouldNotStart(Exception e) =>
+        e is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException or System.Text.Json.JsonException
+            or System.Security.Cryptography.CryptographicException or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException
+            or TypeInitializationException;
 
     internal static void Log(SendPaths paths, string what, Exception error)
     {

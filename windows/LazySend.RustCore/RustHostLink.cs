@@ -68,7 +68,8 @@ public sealed class RustHostLink : IHostLink
         }
         catch (SendFailure e)
         {
-            throw Failures.ToException(e);
+            // The app words a port it cannot listen on, as it does for the C# server.
+            throw new IOException(e.Message, e);
         }
     }
 

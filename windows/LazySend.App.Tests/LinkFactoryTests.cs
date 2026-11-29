@@ -232,6 +232,66 @@ public sealed class LinkFactoryTests : IDisposable
     }
 
     [Fact]
+    public async Task AMissingNativeLibraryFallsBackToTheCSharpCore()
+    {
+#if RUST_LINK
+        var paths = Paths("pc");
+        var real = LinkFactory.OpenRust;
+        // What the binding throws from its static constructor when lazy_link_ffi.dll is missing or is another architecture's.
+        LinkFactory.OpenRust = (_, _, _, _, _) => throw new TypeInitializationException("uniffi.lazy_link_ffi._UniFFILib", new DllNotFoundException("lazy_link_ffi"));
+        try
+        {
+            var (host, guest) = LinkFactory.Create(paths, SelfSignedCertificate.Create("test"), rust: true, "1.0");
+
+            Assert.IsType<CsHostLink>(host);
+            guest.Dispose();
+            await host.DisposeAsync();
+        }
+        finally
+        {
+            LinkFactory.OpenRust = real;
+        }
+#else
+        await Task.CompletedTask;
+#endif
+    }
+
+    private const string ProbeVariable = "LAZYSEND_PROBE_NO_LIBRARY";
+
+    /// <summary>A copy of the tests without lazy_link_ffi.dll runs this same test, so the exception is the one the real binding throws.</summary>
+    [Fact]
+    public async Task TheRealBindingWithoutItsLibraryFallsBackToTheCSharpCore()
+    {
+        if (!LinkFactory.RustBuiltIn) return;
+        if (Environment.GetEnvironmentVariable(ProbeVariable) == "1")
+        {
+            var (host, guest) = LinkFactory.Create(Paths("pc"), SelfSignedCertificate.Create("test"), rust: true, "1.0");
+            Assert.IsType<CsHostLink>(host);
+            guest.Dispose();
+            await host.DisposeAsync();
+            return;
+        }
+        string copy = Path.Combine(_root, "without-library");
+        Directory.CreateDirectory(copy);
+        foreach (string file in Directory.EnumerateFiles(AppContext.BaseDirectory, "*", SearchOption.AllDirectories))
+        {
+            string target = Path.Combine(copy, Path.GetRelativePath(AppContext.BaseDirectory, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target);
+        }
+        File.Delete(Path.Combine(copy, "lazy_link_ffi.dll"));
+        var start = new System.Diagnostics.ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (string argument in new[] { "test", Path.Combine(copy, "LazySend.App.Tests.dll"), "--filter", "FullyQualifiedName~TheRealBindingWithoutItsLibrary" }) start.ArgumentList.Add(argument);
+        start.Environment[ProbeVariable] = "1";
+        using var child = System.Diagnostics.Process.Start(start)!;
+        var output = child.StandardOutput.ReadToEndAsync();
+        var errors = child.StandardError.ReadToEndAsync();
+        Assert.True(child.WaitForExit(TimeSpan.FromMinutes(2)), "the copy of the tests did not finish");
+        Assert.True(child.ExitCode == 0, await output + await errors);
+        Assert.Contains("Passed!", await output);
+    }
+
+    [Fact]
     public async Task TheRustHostIsClosedFromAThreadWhoseContextIsNeverPumped()
     {
         if (!LinkFactory.RustBuiltIn) return;
