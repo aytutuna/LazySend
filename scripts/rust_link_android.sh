@@ -16,6 +16,8 @@ if [ "$mode" != "test" ] || [ ! -d "$out/jniLibs" ]; then
   cd "$kit/rust"
   cargo ndk -t arm64-v8a -t x86_64 -P 26 -o "$out/jniLibs" build --locked --release -p lazy-link-ffi
   cargo run --locked -q -p uniffi-bindgen -- generate --library "$out/jniLibs/arm64-v8a/liblazy_link_ffi.so" --language kotlin --out-dir "$out/kotlin" --no-format
+  mkdir -p "$out/assets/licenses"
+  cp "$kit/THIRD-PARTY-NOTICES.txt" "$out/assets/licenses/RUST-THIRD-PARTY-NOTICES.txt"
 fi
 
 if [ "$mode" = "test" ]; then

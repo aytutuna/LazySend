@@ -70,8 +70,6 @@ android {
                 test.systemProperty("robolectric.logging.enabled", "false")
                 (findProperty("lazysend.shotsDir") as String?)?.let { test.systemProperty("lazysend.shotsDir", it) }
                 test.maxHeapSize = "3g"
-                // The cross test runs a Rust binary built outside Gradle, so a rebuilt one must rerun it.
-                if (System.getenv("LAZY_CROSS_CLI") != null) test.outputs.upToDateWhen { false }
                 // Robolectric reaches into JDK internals that newer JDKs close by default.
                 test.jvmArgs(
                     "--add-opens=java.base/java.io=ALL-UNNAMED",
@@ -131,16 +129,12 @@ dependencies {
     implementation(libs.onnxruntime.android)
 
     implementation(project(":rustlink"))
-    implementation(libs.okhttp)
-    implementation(libs.okhttp.coroutines)
     implementation(libs.serialization.json)
     implementation(libs.coroutines.android)
 
     testImplementation(libs.junit)
     testImplementation(libs.onnxruntime.desktop)
     testImplementation(libs.coroutines.test)
-    testImplementation(libs.okhttp.tls)
-    testImplementation(libs.mockwebserver)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
     testImplementation(platform(libs.compose.bom))

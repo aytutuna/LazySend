@@ -27,6 +27,7 @@ androidComponents {
     onVariants { variant ->
         variant.sources.kotlin?.addStaticSourceDirectory(rustLink.resolve("kotlin").path)
         variant.sources.jniLibs?.addStaticSourceDirectory(rustLink.resolve("jniLibs").path)
+        variant.sources.assets?.addStaticSourceDirectory(rustLink.resolve("assets").path)
         variant.androidTest?.sources?.assets?.addStaticSourceDirectory(rootProject.file("../testdata/link").path)
     }
 }
