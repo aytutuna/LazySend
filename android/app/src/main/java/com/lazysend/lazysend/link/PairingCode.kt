@@ -86,7 +86,7 @@ fun percentDecode(text: String): String? {
             i++
         }
     }
-    return bytes.toString(Charsets.UTF_8)
+    return String(bytes.toByteArray(), Charsets.UTF_8)
 }
 
 fun encodeBase64Url(data: ByteArray): String = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(data)
