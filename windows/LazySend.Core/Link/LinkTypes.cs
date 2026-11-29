@@ -77,3 +77,10 @@ public static class ReceivedLinks
         url is { Length: > 0 and <= MaxUrlLength }
         && Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https";
 }
+
+/// <summary>The source ids received from each phone: what a gallery sync or a cable import asks before taking a file again.</summary>
+public interface IReceivedIndex
+{
+    bool Contains(string deviceId, string sourceId);
+    void Add(string deviceId, string sourceId);
+}

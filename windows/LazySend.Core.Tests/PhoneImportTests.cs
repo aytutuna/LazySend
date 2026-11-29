@@ -5,12 +5,12 @@ namespace LazySend.Core.Tests;
 public sealed class PhoneImportTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "lazysend-usb-" + Guid.NewGuid().ToString("N"));
-    private readonly GalleryIndex _index;
+    private readonly MemoryIndex _index;
     private readonly PhoneImporter _importer;
 
     public PhoneImportTests()
     {
-        _index = new GalleryIndex(Path.Combine(_dir, "index"));
+        _index = new MemoryIndex();
         _importer = new PhoneImporter(_index, () => Path.Combine(_dir, "received"));
     }
 

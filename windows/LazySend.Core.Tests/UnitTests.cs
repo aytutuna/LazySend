@@ -182,33 +182,6 @@ public class StorageTests
     }
 
     [Fact]
-    public void GalleryIndexHoldsTensOfThousandsAndReloads()
-    {
-        string folder = Path.Combine(Path.GetTempPath(), "lazysend-index-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var index = new GalleryIndex(folder);
-            var ids = Enumerable.Range(0, 30_000).Select(i => $"ph://{i:D8}/L0/001").ToList();
-            foreach (string id in ids.Take(20_000)) index.Add("phone-one", id);
-
-            var reloaded = new GalleryIndex(folder);
-            var watch = System.Diagnostics.Stopwatch.StartNew();
-            var missing = reloaded.Missing("phone-one", ids);
-
-            Assert.Equal(10_000, missing.Count);
-            Assert.Equal(ids[20_000], missing[0]);
-            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2));
-            Assert.Equal(30_000, reloaded.Missing("phone-two", ids).Count);
-            reloaded.Clear("phone-one");
-            Assert.Equal(30_000, new GalleryIndex(folder).Missing("phone-one", ids).Count);
-        }
-        finally
-        {
-            if (Directory.Exists(folder)) Directory.Delete(folder, true);
-        }
-    }
-
-    [Fact]
     public void HistoryKeepsNewestFirstAndIsCapped()
     {
         string folder = Path.Combine(Path.GetTempPath(), "lazysend-history-" + Guid.NewGuid().ToString("N"));

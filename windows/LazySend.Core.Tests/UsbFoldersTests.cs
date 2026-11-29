@@ -108,7 +108,7 @@ public sealed class UsbFoldersTests : IDisposable
     public void ImportLandsInThePairedPhonesFolderAndMatchesWhatWifiSent()
     {
         string root = Path.Combine(_dir, "received");
-        var importer = new PhoneImporter(new GalleryIndex(Path.Combine(_dir, "index")), () => root);
+        var importer = new PhoneImporter(new MemoryIndex(), () => root);
         var date = new DateTimeOffset(2025, 5, 10, 12, 0, 0, TimeSpan.Zero);
         string month = Path.Combine(root, "Ada's iPhone", "Gallery", date.ToLocalTime().ToString("yyyy-MM"));
         Directory.CreateDirectory(month);
