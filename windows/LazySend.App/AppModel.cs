@@ -17,7 +17,7 @@ public sealed partial class AppModel : IDisposable
     private readonly WindowsDnsSdAdvertiser _advertiser = new();
     private readonly List<IDisposable> _advertisements = [];
     private readonly CertificateStore _certificates;
-    private string _thumbprint;
+    private readonly CertificateRenewal _renewalCheck;
     private DispatcherTimer? _renewal;
 
     public AppModel(SendPaths paths, CertificateStore certificates, Dispatcher ui)
@@ -27,9 +27,10 @@ public sealed partial class AppModel : IDisposable
         Settings = new AppSettings(paths);
         _certificates = certificates;
         var certificate = certificates.Current();
-        _thumbprint = certificate.Thumbprint;
         var links = LinkFactory.Create(paths, certificate, Settings.UseRustLink, typeof(AppModel).Assembly.GetName().Version?.ToString(3) ?? "1.0");
         (Host, Guest, LinkNotice) = links;
+        _renewalCheck = new CertificateRenewal(certificate.Thumbprint, certificates.Current, c => Host.ReplaceCertificate(c),
+                                               text => _ui.BeginInvoke(() => Notice?.Invoke(this, text)));
         Host.ApprovePairing = (request, match, cancellation) =>
         {
             _ui.BeginInvoke(() => PairingRequested?.Invoke(this, request.PhoneName));
@@ -82,7 +83,7 @@ public sealed partial class AppModel : IDisposable
         StartComputers();
         StartUsb();
         _renewal = new DispatcherTimer(DispatcherPriority.Background, _ui) { Interval = TimeSpan.FromDays(1) };
-        _renewal.Tick += (_, _) => RenewCertificate();
+        _renewal.Tick += (_, _) => _renewalCheck.Check();
         _renewal.Start();
         StatusChanged?.Invoke(this, EventArgs.Empty);
         ReadFirewall();
@@ -95,22 +96,6 @@ public sealed partial class AppModel : IDisposable
         Firewall = read.Result;
         StatusChanged?.Invoke(this, EventArgs.Empty);
     }, CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.FromCurrentSynchronizationContext());
-
-    /// <summary>A certificate near its end is renewed with the same key; the server then presents the new one.</summary>
-    private void RenewCertificate()
-    {
-        try
-        {
-            var certificate = _certificates.Current();
-            if (certificate.Thumbprint == _thumbprint) return;
-            Host.ReplaceCertificate(certificate);
-            _thumbprint = certificate.Thumbprint;
-        }
-        catch (Exception e) when (e is CryptographicException or IOException)
-        {
-            System.Diagnostics.Trace.TraceWarning($"Could not renew the phone link certificate: {e.Message}");
-        }
-    }
 
     private void RefreshNetwork()
     {

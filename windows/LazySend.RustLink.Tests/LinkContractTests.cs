@@ -651,7 +651,7 @@ public class LinkContractTests
         Assert.Equal(renewed.RawData, ServedCertificate(rig.Port));
         using var other = new ECDsaCng(256);
         var foreign = new CertificateRequest("CN=other", other, HashAlgorithmName.SHA256).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(9));
-        Assert.Throws<IOException>(() => rig.Host.ReplaceCertificate(foreign));
+        Assert.Throws<CertificateKeyChangedException>(() => rig.Host.ReplaceCertificate(foreign));
         Assert.Equal(renewed.RawData, ServedCertificate(rig.Port));
     }
 

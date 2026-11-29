@@ -81,6 +81,7 @@ public sealed class RustHostLink : IHostLink
     /// <summary>Presents the renewed certificate to the phones that connect from now on. Its key must be the one the host was opened with.</summary>
     public void ReplaceCertificate(X509Certificate2 certificate)
     {
+        if (!SpkiFingerprint.Matches(_identity.Fingerprint(), SpkiFingerprint.Of(certificate))) throw new CertificateKeyChangedException();
         try
         {
             _identity.ReplaceCertificate(certificate.RawData);

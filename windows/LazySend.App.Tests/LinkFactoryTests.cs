@@ -1,4 +1,6 @@
 using System.IO;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using LazySend.App.Services;
 using LazySend.Core;
 
@@ -314,6 +316,59 @@ public sealed class LinkFactoryTests : IDisposable
         Assert.True(child.WaitForExit(TimeSpan.FromMinutes(2)), "the copy of the tests did not finish");
         Assert.True(child.ExitCode == 0, await output + await errors);
         Assert.Contains("Passed!", await output);
+    }
+
+    private static X509Certificate2 NewCertificate()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        return new CertificateRequest("CN=renewal", key, HashAlgorithmName.SHA256)
+            .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+    }
+
+    [Fact]
+    public void ACertificateOnANewKeyIsSaidOnceAndNotTriedAgainUntilItChanges()
+    {
+        var first = NewCertificate();
+        var second = NewCertificate();
+        var third = NewCertificate();
+        var latest = first;
+        int tries = 0;
+        var told = new List<string>();
+        var renewal = new CertificateRenewal(first.Thumbprint, () => latest, _ =>
+        {
+            tries++;
+            throw new CertificateKeyChangedException();
+        }, told.Add);
+
+        renewal.Check();
+        Assert.Equal(0, tries);
+        latest = second;
+        renewal.Check();
+        renewal.Check();
+        renewal.Check();
+
+        Assert.Equal(1, tries);
+        Assert.Contains("paired again", Assert.Single(told));
+        latest = third;
+        renewal.Check();
+        Assert.Equal(2, tries);
+        Assert.Equal(2, told.Count);
+    }
+
+    [Fact]
+    public void ARenewedCertificateIsTakenIntoUseOnceAndTheNextCheckLeavesItAlone()
+    {
+        var first = NewCertificate();
+        var renewed = NewCertificate();
+        var taken = new List<string>();
+        var latest = first;
+        var renewal = new CertificateRenewal(first.Thumbprint, () => latest, c => taken.Add(c.Thumbprint), _ => Assert.Fail("nothing to tell"));
+
+        latest = renewed;
+        renewal.Check();
+        renewal.Check();
+
+        Assert.Equal([renewed.Thumbprint], taken);
     }
 
     [Fact]

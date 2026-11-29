@@ -25,7 +25,7 @@ public interface IHostLink : IAsyncDisposable
 
     Task StopAsync();
 
-    /// <summary>Takes a renewed certificate into use (same key, so phones keep trusting it).</summary>
+    /// <summary>Takes a renewed certificate into use (same key, so phones keep trusting it). Throws <see cref="CertificateKeyChangedException"/> for one on a new key.</summary>
     void ReplaceCertificate(X509Certificate2 certificate);
 
     /// <summary>Opens a pairing session, replacing any open one; the server must be running.</summary>
@@ -82,6 +82,9 @@ public interface IHostLink : IAsyncDisposable
     /// <summary>The source ids already received from each phone (the cable import notes its files here too).</summary>
     IReceivedIndex Gallery { get; }
 }
+
+/// <summary>A renewed certificate is of another key than the one the host serves; phones that pinned the old key would not trust it.</summary>
+public sealed class CertificateKeyChangedException() : IOException("The renewed certificate is made on a new key.");
 
 /// <summary>The C# core as an <see cref="IHostLink"/>.</summary>
 public sealed class CsHostLink : IHostLink
