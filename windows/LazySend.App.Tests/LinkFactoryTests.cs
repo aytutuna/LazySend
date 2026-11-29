@@ -244,6 +244,7 @@ public sealed class LinkFactoryTests : IDisposable
         {
             var failure = Assert.Throws<LinkStartException>(() => LinkFactory.Create(paths, certificate, rust: false, "1.0"));
 
+            Assert.Contains("Nothing was lost", failure.Message);
             Assert.Contains(paths.State, failure.Message);
             Assert.Contains(paths.Settings, failure.Message);
         }

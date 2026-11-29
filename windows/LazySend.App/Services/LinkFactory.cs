@@ -70,7 +70,7 @@ internal static class LinkFactory
                 }
 #endif
                 throw new LinkStartException($"Lazy Send ran its phone link on its new core last time, and its files could not be moved back: {e.Message} "
-                                             + $"Nothing was changed. The files are in {paths.State} and {paths.Settings}. Free that folder or run the new core again.", e);
+                                             + $"Nothing was lost. The files are in {paths.State} and {paths.Settings}. Free that folder or run the new core again.", e);
             }
         }
         var service = new LinkService(paths, certificate, new LinkServerOptions { AllowPeer = LocalNetworks.IsAllowedPeer });
