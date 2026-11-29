@@ -274,9 +274,10 @@ final class RustCrossTests: XCTestCase {
         let rust = try start(cli, "guest", ["code=\(session.shortCodeText.lowercased())", "port=\(harness.port)", "name=Rust Phone",
                                             "dir=\(work.appendingPathComponent("guest").path)", "text=by code"])
         _ = try await rust.finish()
-        let guestSaw = try XCTUnwrap(try await rust.wait("match")["match"] as? String)
+        let matchEvent = try await rust.wait("match")
+        let guestSaw = try XCTUnwrap(matchEvent["match"] as? String)
 
-        XCTAssertEqual(digits(guestSaw), digits(ShortCode.matchCode(harness.service.fingerprint, shortCode: session.shortCode)))
+        XCTAssertEqual(digits(guestSaw), digits(SpkiFingerprint.matchCode(harness.service.fingerprint, shortCode: session.shortCode)))
         XCTAssertEqual(harness.service.history.items.first?.text, "by code")
     }
 
