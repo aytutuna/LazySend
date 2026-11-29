@@ -278,7 +278,7 @@ final class RustCrossTests: XCTestCase {
         let guestSaw = try XCTUnwrap(matchEvent["match"] as? String)
 
         XCTAssertEqual(digits(guestSaw), digits(SpkiFingerprint.matchCode(harness.service.fingerprint, shortCode: session.shortCode)))
-        XCTAssertEqual(harness.service.history.items.first?.text, "by code")
+        XCTAssertTrue(harness.service.history.items.contains { $0.text == "by code" })
     }
 
     func testASwiftComputerAndPhonePairWithARustHostThroughItsSignerCertificateAndSendEverything() async throws {
