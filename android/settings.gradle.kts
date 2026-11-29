@@ -17,5 +17,5 @@ dependencyResolutionManagement {
 rootProject.name = "LazySend"
 include(":app")
 
-// Only for the Rust link check: needs the library and bindings built first (scripts/rust_link_android.sh).
-if (providers.gradleProperty("lazysend.rustLink").isPresent) include(":rustlink")
+// The Rust link core: its bindings and libraries come from scripts/rust_link_android.sh, into .scratch/rust-link-android.
+include(":rustlink")

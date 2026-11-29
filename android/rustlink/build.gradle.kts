@@ -2,8 +2,11 @@ plugins {
     alias(libs.plugins.android.library)
 }
 
-// lazysend.rustLink names the folder with the generated Kotlin (kotlin/) and the cargo-ndk output (jniLibs/).
-val rustLink = file(providers.gradleProperty("lazysend.rustLink").get())
+// The generated Kotlin (kotlin/) and the cargo-ndk output (jniLibs/) of scripts/rust_link_android.sh; -Plazysend.rustLink names another folder.
+val rustLink = file(providers.gradleProperty("lazysend.rustLink").orElse(rootDir.resolve("../.scratch/rust-link-android").path).get())
+if (!rustLink.resolve("kotlin").isDirectory) {
+    throw GradleException("The Rust link core is not built: run scripts/rust_link_android.sh build <LazyKit checkout>")
+}
 
 android {
     namespace = "com.lazysend.rustlink"
@@ -29,7 +32,7 @@ androidComponents {
 }
 
 dependencies {
-    implementation("${libs.jna.get().module}:${libs.versions.jna.get()}@aar")
+    api("${libs.jna.get().module}:${libs.versions.jna.get()}@aar")
     implementation(libs.coroutines.android)
 
     androidTestImplementation(libs.androidx.test.runner)

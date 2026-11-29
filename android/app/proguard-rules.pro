@@ -5,3 +5,9 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keepattributes *Annotation*, InnerClasses
+
+# The generated bindings of the Rust link core are reached by JNA through names and reflection.
+-keep class uniffi.** { *; }
+-keep class com.sun.jna.** { *; }
+-dontwarn java.awt.**
+-dontwarn com.sun.jna.**

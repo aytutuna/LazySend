@@ -73,18 +73,6 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0"
-      # The app's assets take DocAligner's corner model from Sources/LazySendScanModel/Models; the build fails without it.
-      - name: Fetch the corner model
-        working-directory: .
-        run: bash scripts/fetch_docaligner.sh
-      - name: Build
-        run: ./gradlew assembleDebug --console=plain
-      # The link client's tests run against a local TLS server; the screen tests render each screen and
-      # write PNGs only when run through recordRoborazziDebug.
-      - name: Test
-        run: ./gradlew testDebugUnitTest --console=plain
-        env:
-          LAZYSEND_REQUIRE_CORNER_MODEL: '1'
       - name: LazyKit commit from testdata/link.pin
         id: kit
         working-directory: .
@@ -102,33 +90,38 @@ jobs:
         shell: bash
         run: bash scripts/link_testdata.sh kit kit
       - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
-      # The Kotlin host and phone client against the Rust core, both ways. The class is run on its own with the example required, so a
-      # run that finds no cross test fails (Gradle refuses a --tests filter that matches nothing) and none is skipped.
-      - name: Rust cross example
-        working-directory: kit/rust
-        run: cargo build --locked -p lazy-send-link --example cross
-      - name: Kotlin against the Rust core
-        env:
-          LAZY_CROSS_REQUIRED: '1'
-          LAZY_CROSS_CLI: ${{ github.workspace }}/kit/rust/target/debug/examples/cross
-        run: ./gradlew :app:testDebugUnitTest --tests '*RustCrossTest*' --console=plain
       - run: cargo install cargo-ndk --version 4.1.2 --locked
       - run: rustup target add aarch64-linux-android x86_64-linux-android
+      # The app loads the Rust link core as a library built for arm64-v8a and x86_64, with its Kotlin bindings.
+      - name: Build the Rust link core
+        working-directory: .
+        run: env ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME bash scripts/rust_link_android.sh build kit
+      # The app's assets take DocAligner's corner model from Sources/LazySendScanModel/Models; the build fails without it.
+      - name: Fetch the corner model
+        working-directory: .
+        run: bash scripts/fetch_docaligner.sh
+      - name: Build
+        run: ./gradlew assembleDebug --console=plain
+      # The screen tests render each screen and write PNGs only when run through recordRoborazziDebug.
+      - name: Test
+        run: ./gradlew testDebugUnitTest --console=plain
+        env:
+          LAZYSEND_REQUIRE_CORNER_MODEL: '1'
       - name: Enable KVM
         working-directory: .
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      # The Rust link core's bindings run on an emulator: the Keystore signer, async, a panic and 50 MB buffers.
-      - name: Rust link core on an emulator
+      # The link core's bindings and the app's link on it run on an emulator: the Keystore signer, pairing with a Rust host, a 50 MB file with a resume, a gallery and the media store.
+      - name: Link on an emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           working-directory: .
           api-level: 34
           arch: x86_64
           target: google_apis
-          script: env ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME bash scripts/rust_link_android.sh kit
+          script: env ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME bash scripts/rust_link_android.sh test kit
 
   macos:
     # The link code in LazySendKit and the server in LazySendServer build and are tested on the Mac; their tests run a

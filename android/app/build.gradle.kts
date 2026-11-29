@@ -130,6 +130,7 @@ dependencies {
     implementation(libs.zxing.core)
     implementation(libs.onnxruntime.android)
 
+    implementation(project(":rustlink"))
     implementation(libs.okhttp)
     implementation(libs.okhttp.coroutines)
     implementation(libs.serialization.json)
