@@ -3,9 +3,9 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>LazySend.Core</RootNamespace>
-    <Description>Platform-neutral core of Lazy Send: the phone link's server, pairing, and the stores for what
-phones send and what waits for them, and the client for connecting to another computer. No UI; the Windows-specific steps
-are marking received files as downloaded and protecting the secrets of the computers this one is a guest of.</Description>
+    <Description>What the Windows app keeps and shows of the phone link: pairing codes and certificates' fingerprints, the paired
+computers and their protected secrets, unfinished sends, the receive folder, the cable import from a phone and the move of
+state from earlier builds. The link itself runs in the Rust core (LazySend.RustCore). No UI.</Description>
   </PropertyGroup>
 
   <ItemGroup>

@@ -70,7 +70,7 @@ public sealed class RustHostLink : IAsyncDisposable
         }
         catch (SendFailure e)
         {
-            // The app words a port it cannot listen on, as it does for the C# server.
+            // The app words a port it cannot listen on, as it does for any other port it cannot use.
             throw new IOException(e.Message, e);
         }
     }

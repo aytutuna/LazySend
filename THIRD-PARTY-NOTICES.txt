@@ -72,7 +72,7 @@ DocAligner FastViT-T8 model, fastvit_t8_h_e_bifpn_256_fp32.onnx, release 1.1.1
     is fetched by scripts/fetch_docaligner.sh and is not in the repository; the Android
     build copies it into the app's assets and fails without it.
 
-Lazy Send link core in Rust (Windows app, when it is built with it)
+Lazy Send link core in Rust (Windows app)
     By Alazy Inc., from LazyKit (https://github.com/aytutuna/LazyKit), loaded as
     lazy_link_ffi.dll. It carries its own crates under their own licences, among them
     rustls, aws-lc, tokio and UniFFI (MPL-2.0, used unmodified; its source is at
