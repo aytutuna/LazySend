@@ -43,8 +43,8 @@ xcodebuild -create-xcframework \
   -library "$out/lib/sim/liblazy_link_ffi.a" -headers "$out/headers" \
   -library "$out/lib/macos/liblazy_link_ffi.a" -headers "$out/headers" \
   -output "$out/LazyLinkFfi.xcframework"
-mkdir -p "$out/licenses"
-cp "$kit/THIRD-PARTY-NOTICES.txt" "$out/licenses/RUST-THIRD-PARTY-NOTICES.txt"
+# The notices of the crates go into the apps as a resource of the bindings target.
+cp "$kit/THIRD-PARTY-NOTICES.txt" "$out/Swift/RUST-THIRD-PARTY-NOTICES.txt"
 for lib in ios sim macos; do ls -l "$out/lib/$lib/liblazy_link_ffi.a" | awk '{print $9, $5}'; done
 du -sk "$out/LazyLinkFfi.xcframework" | awk '{print "xcframework", $1 " KB"}'
 echo "$state" > "$out/built-from"

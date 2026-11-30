@@ -16,6 +16,6 @@ then, with the .NET 10 SDK:
 
 The build looks for the library in .scratch/rust-link/x64 and says so when it is not there; -p:RustLinkDir=<folder> names another one, and a publish for arm64 needs the arm64 folder the same script makes.
 
-Swift does not build on Windows, so the iPhone app is built and tested by the CI workflow on a macOS runner (`swift test` for LazySendKit, XcodeGen and xcodebuild for the app). On a Mac, `xcodegen generate --spec ios/project.yml` writes ios/LazySendiOS.xcodeproj.
+Swift does not build on Windows, so the iPhone app is built and tested by the CI workflow on a macOS runner (`swift test` for LazySendKit, XcodeGen and xcodebuild for the app). The apps run their link on the Rust core from LazyKit: `bash scripts/rust_link_apple.sh <LazyKit checkout at the commit in testdata/link.pin>` builds its XCFramework and Swift bindings into .scratch/rust-link-apple, which Package.swift reads, so run it before `swift test` or xcodegen. On a Mac, `xcodegen generate --spec ios/project.yml` writes ios/LazySendiOS.xcodeproj.
 
-The Mac app is in mac/ (a thin target) and Sources/LazySendMac, with the server in Sources/LazySendServer. It is sandboxed for the Mac App Store; `swift test` runs the server and model tests, and `xcodegen generate --spec mac/project.yml` writes mac/LazySendMacApp.xcodeproj.
+The Mac app is in mac/ (a thin target) and Sources/LazySendMac, with the host side of the link (a layer over the Rust core) in Sources/LazySendServer. It is sandboxed for the Mac App Store; `swift test` runs the server and model tests, and `xcodegen generate --spec mac/project.yml` writes mac/LazySendMacApp.xcodeproj.

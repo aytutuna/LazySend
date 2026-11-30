@@ -28,6 +28,7 @@ let package = Package(
             name: "LazyLinkFfi",
             dependencies: ["lazy_link_ffiFFI"],
             path: ".scratch/rust-link-apple/Swift",
+            resources: [.copy("RUST-THIRD-PARTY-NOTICES.txt")],
             linkerSettings: [.linkedFramework("Security"), .linkedFramework("CoreFoundation"), .linkedLibrary("iconv")]
         ),
         .target(name: "LazySendKit", dependencies: ["LazyLinkFfi"], path: "Sources/LazySendKit"),
