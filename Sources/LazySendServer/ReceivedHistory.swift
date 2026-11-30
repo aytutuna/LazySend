@@ -67,13 +67,6 @@ public final class ReceivedHistory: @unchecked Sendable {
         return item
     }
 
-    /// The item a device sent under `sendId` within the last day, if it is still in the list.
-    func findSend(_ deviceId: String, _ sendId: String, now: Date) -> ReceivedItem? {
-        lock.lock()
-        defer { lock.unlock() }
-        return file.items.first { $0.sendId == sendId && $0.deviceId == deviceId && now.timeIntervalSince($0.received) <= Inbox.doneKept }
-    }
-
     @discardableResult
     public func remove(_ id: String) -> Bool {
         lock.lock()

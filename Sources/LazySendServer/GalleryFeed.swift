@@ -70,7 +70,7 @@ public final class GalleryFeed {
         self.outbox = outbox
         self.retryDelay = retryDelay
         self.queueBytes = queueBytes
-        self.freeSpace = freeSpace ?? { Inbox.volumeFreeBytes(outgoing) }
+        self.freeSpace = freeSpace ?? { Int64(clamping: LinkPlatform().freeBytes(path: outgoing.path)) }
         self.stateURL = stateURL
         self.outgoing = outgoing
         self.library = library

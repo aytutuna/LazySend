@@ -55,6 +55,7 @@ final class ShareModel: ObservableObject {
 
     private let store: PcStore
     private let connector: PcConnector
+    private let link: GuestLink
     private let queue: ShareQueue
     private let providers: [NSItemProvider]
     private let finish: () -> Void
@@ -65,6 +66,7 @@ final class ShareModel: ObservableObject {
         let folder = AppGroup.folder()
         store = PcStore(file: folder.appendingPathComponent("pcs.json"), secrets: ShareSecrets(), repairs: false)
         connector = PcConnector(store: store, discovery: .live)
+        link = GuestLink(store: store, connector: connector)
         queue = ShareQueue(root: folder)
         targets = store.pcs.map { ShareTarget(id: $0.id, name: $0.name) }
             + HostedPhones.read(in: AppGroup.hostFolder()).map { ShareTarget(id: HostedPhones.target($0.id), name: $0.name) }
@@ -232,9 +234,8 @@ final class ShareModel: ObservableObject {
     }
 
     private func sendNow(to pc: PairedPc) async throws {
-        let reached: Reached
         switch await connector.connect(pc, userAction: true) {
-        case .reached(let found): reached = found
+        case .reached: break
         case .unreachable: throw ShareError.unreachable(pc.name)
         case .forgotten: throw ShareError.forgotten(pc.name)
         }
@@ -244,10 +245,10 @@ final class ShareModel: ObservableObject {
         while let piece = pieces.first {
             if var request = piece.request {
                 request.sendId = piece.sendId
-                _ = try await reached.client.postItem(request)
+                try await link.send(request, to: pc)
             } else if let file = piece.file {
                 let base = finished
-                try await upload(piece, file: file, using: reached, pc: pc) { [weak self] sent in
+                try await upload(piece, file: file, pc: pc) { [weak self] sent in
                     Task { @MainActor in self?.progress = (base + Double(sent)) / total }
                 }
                 try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
@@ -258,21 +259,8 @@ final class ShareModel: ObservableObject {
         }
     }
 
-    private func upload(_ piece: Piece, file: URL, using reached: Reached, pc: PairedPc, onBytes: @escaping @Sendable (Int64) -> Void) async throws {
-        let request = try await Task.detached {
-            try ItemRequest.file(at: file, name: piece.name, mime: piece.mime, modified: piece.modified, sendId: piece.sendId)
-        }.value
-        let connector = self.connector
-        var used = false
-        let uploader = Uploader(retryDelays: [1, 2, 4]) { () async throws -> UploadAPI in
-            if !used {
-                used = true
-                return reached.client
-            }
-            guard let again = await connector.connect(pc, search: false).reached else { throw ShareError.unreachable(pc.name) }
-            return again.client
-        }
-        _ = try await uploader.send(request, source: FileDataSource(url: file), onBytes: onBytes)
+    private func upload(_ piece: Piece, file: URL, pc: PairedPc, onBytes: @escaping @Sendable (Int64) -> Void) async throws {
+        try await link.sendFile(at: file, mime: piece.mime, modified: piece.modified, sendId: piece.sendId, to: pc, onProgress: onBytes)
     }
 
     private func save(for target: String, message: String) {

@@ -1,7 +1,7 @@
 import Foundation
+import LazyLinkFfi
 
 public struct Reached: Sendable {
-    public let client: LinkClient
     public let host: String
     public let link: LinkKind
 }
@@ -38,7 +38,9 @@ public struct Discovery: Sendable {
         probe: { await LocalNetworks.probe($0, port: $1) })
 }
 
-/// Finds which address a paired computer answers on right now, and on which kind of link.
+/// Finds which address a paired computer answers on right now, and on which kind of link. The core asks every address of a record at once
+/// and gives up after its own few seconds, so the probe waits a little longer; what looking around finds (an announcement, a host that took
+/// a connection on the port) is added to the addresses it asks.
 public actor PcConnector {
     private struct Search {
         let at: Date
@@ -49,53 +51,47 @@ public actor PcConnector {
     private let store: PcStore
     private let discovery: Discovery
     private let clock: @Sendable () -> Date
-    private var sessions: [String: PinnedSession] = [:]
+    private let timeout: TimeInterval
     private var lastSearch: Search?
     private var searching: Task<Search, Never>?
     private var failedSearches = 0
 
-    public init(store: PcStore, discovery: Discovery = .live, clock: @escaping @Sendable () -> Date = { Date() }) {
+    public init(store: PcStore, discovery: Discovery = .live, timeout: TimeInterval = 7, clock: @escaping @Sendable () -> Date = { Date() }) {
         self.store = store
         self.discovery = discovery
+        self.timeout = timeout
         self.clock = clock
     }
 
     /// `userAction` is for a person waiting on the answer: it may look around again sooner than the background checks.
     public func connect(_ pc: PairedPc, search: Bool = true, userAction: Bool = false) async -> Reach {
-        guard let secret = store.secret(for: pc.id), !pc.pin.isEmpty else { return .unreachable }
-        let session = self.session(for: pc)
-        let credentials = Credentials(deviceId: store.phoneId, secret: secret)
-        let discovery = self.discovery
-        let store = self.store
-        let probe: @Sendable (String, Int) async -> Reach? = { host, port in
-            await PcConnector.attempt(pc, host: host, port: port, session: session, credentials: credentials, store: store, subnets: discovery.subnets())
-        }
         var forgotten = false
-        var tried = Set<String>()
-        func attempt(_ hosts: [String], port: Int) async -> Reached? {
-            let fresh = hosts.filter { !tried.contains("\($0):\(port)") }
-            tried.formUnion(hosts.map { "\($0):\(port)" })
-            let answer = await PcConnector.race(fresh) { await probe($0, port) }
-            if case .forgotten? = answer { forgotten = true }
-            return answer?.reached
+        func attempt(extra: [String], port: Int? = nil) async -> Reached? {
+            switch await ask(pc, extra: extra, port: port) {
+            case .reached(let reached): return reached
+            case .forgotten: forgotten = true
+            case .unreachable: break
+            }
+            return nil
         }
-        let known = AddressBook.order(lastAddress: pc.lastAddress, known: pc.addresses)
-        if let reached = await attempt(known, port: pc.port) {
+        if let reached = await attempt(extra: []) {
             failedSearches = 0
             return .reached(reached)
         }
         if forgotten { return .forgotten }
         if !search { return .unreachable }
         let (around, fresh) = await lookAround(userAction: userAction)
+        let known = Set(AddressBook.order(lastAddress: pc.lastAddress, known: pc.addresses))
         // A computer that took another port (its own was busy) says so in its announcement.
-        let nearby = around.announced[pc.id]
-        let announced = AddressBook.order(lastAddress: nil, known: nearby?.addresses ?? [])
-        if let reached = await attempt(announced, port: nearby?.port ?? pc.port) {
-            failedSearches = 0
-            return .reached(reached)
+        if let nearby = around.announced[pc.id] {
+            let found = AddressBook.order(lastAddress: nil, known: nearby.addresses).filter { !known.contains($0) || nearby.port != pc.port }
+            if !found.isEmpty, let reached = await attempt(extra: found, port: nearby.port) {
+                failedSearches = 0
+                return .reached(reached)
+            }
         }
-        let probed = AddressBook.order(lastAddress: nil, known: around.probed[pc.port] ?? [])
-        if let reached = await attempt(probed, port: pc.port) {
+        let probed = AddressBook.order(lastAddress: nil, known: around.probed[pc.port] ?? []).filter { !known.contains($0) }
+        if !probed.isEmpty, let reached = await attempt(extra: probed) {
             failedSearches = 0
             return .reached(reached)
         }
@@ -115,43 +111,46 @@ public actor PcConnector {
         }
     }
 
-    public func reachForPairing(addresses: [String], port: Int, pin: Data) async -> Reached? {
-        let session = PinnedSession(pin: pin)
-        let subnets = discovery.subnets()
-        let probe: @Sendable (String) async -> Reach? = { host in
-            let client = LinkClient(endpoint: Endpoint(host: host, port: port), session: session, credentials: nil)
-            guard (try? await client.health()) != nil else { return nil }
-            return .reached(Reached(client: client, host: host, link: LocalNetworks.kind(of: host, in: subnets)))
+    private func ask(_ pc: PairedPc, extra: [String], port: Int?) async -> Reach {
+        guard var record = store.hostRecord(pc.id) else { return .unreachable }
+        if !extra.isEmpty { record.addresses = AddressBook.merged(hello: extra, known: record.addresses) }
+        if let port = port { record.port = UInt16(clamping: port) }
+        // Nowhere to ask: the core would wait for an address to come.
+        if record.addresses.isEmpty && record.lastAddress == nil { return .unreachable }
+        let phone = store.phoneId
+        let wait = timeout
+        let learned: SendHostRecord
+        do {
+            learned = try await PcConnector.probe(record, phone: phone, timeout: wait)
+        } catch let failure as SendFailure {
+            if case .Refused(let status, _, _, _) = failure, status == 401 { return .forgotten }
+            return .unreachable
+        } catch {
+            return .unreachable
         }
-        return await PcConnector.race(AddressBook.order(lastAddress: nil, known: addresses), probe)?.reached
+        store.remember(pc.id, learned: learned)
+        let host = learned.lastAddress ?? ""
+        return .reached(Reached(host: host, link: LocalNetworks.kind(of: host, in: discovery.subnets())))
     }
 
-    /// Meets a computer whose key is not known yet (its short code was typed): the first address that answers
-    /// `health` as Lazy Send, with the fingerprint of the certificate it presented. Each address gets a session of its
-    /// own, so the fingerprint is the one of the address that answered.
-    public func reachUnpinned(addresses: [String], port: Int) async -> (reached: Reached, fingerprint: Data)? {
-        let subnets = discovery.subnets()
-        let probe: @Sendable (String) async -> Reach? = { host in
-            let client = LinkClient(endpoint: Endpoint(host: host, port: port), session: PinnedSession(), credentials: nil)
-            guard let health = try? await client.health(), health.service == LinkProtocol.serviceName, client.seen != nil else { return nil }
-            return .reached(Reached(client: client, host: host, link: LocalNetworks.kind(of: host, in: subnets)))
+    /// Asks the computer something small on the addresses of `record` and gives the record as the core learned it.
+    nonisolated static func probe(_ record: SendHostRecord, phone: String, timeout: TimeInterval) async throws -> SendHostRecord {
+        let session = try SendSession(host: record, guestId: phone)
+        defer { session.cancel() }
+        return try await withThrowingTaskGroup(of: SendHostRecord.self) { group in
+            group.addTask {
+                _ = try await session.galleryMissing(ids: [])
+                return await session.host()
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                session.cancel()
+                throw SendFailure.Network(reason: "timed out")
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else { throw SendFailure.Network(reason: "no answer") }
+            return first
         }
-        guard let reached = await PcConnector.race(AddressBook.order(lastAddress: nil, known: addresses), probe)?.reached,
-              let fingerprint = reached.client.seen else { return nil }
-        return (reached, fingerprint)
-    }
-
-    /// Lets go of what is kept for a computer that was removed.
-    public func forget(_ pcId: String) {
-        sessions = sessions.filter { !$0.key.hasPrefix(pcId) }
-    }
-
-    private func session(for pc: PairedPc) -> PinnedSession {
-        let key = pc.id + pc.fingerprint
-        if let existing = sessions[key] { return existing }
-        let made = PinnedSession(pin: pc.pin)
-        sessions[key] = made
-        return made
     }
 
     private func lookAround(userAction: Bool) async -> (Search, Bool) {
@@ -172,43 +171,5 @@ public actor PcConnector {
         var probed: [Int: [String]] = [:]
         for port in Set(store.pcs.map(\.port)) { probed[port] = await discovery.probe(candidates, port) }
         return Search(at: clock(), announced: announced, probed: probed)
-    }
-
-    private nonisolated static func attempt(_ pc: PairedPc, host: String, port: Int, session: PinnedSession, credentials: Credentials,
-                                            store: PcStore, subnets: [Subnet]) async -> Reach? {
-        let client = LinkClient(endpoint: Endpoint(host: host, port: port), session: session, credentials: credentials)
-        let hello: Hello
-        do {
-            hello = try await client.hello()
-        } catch let error as LinkError {
-            return error.status == 401 ? .forgotten : nil
-        } catch {
-            return nil
-        }
-        store.update(pc.id) {
-            $0.lastAddress = host
-            $0.port = port
-            $0.addresses = AddressBook.merged(hello: hello.addresses, known: $0.addresses)
-        }
-        return .reached(Reached(client: client, host: host, link: LocalNetworks.kind(of: host, in: subnets)))
-    }
-
-    /// Asks every host at once and takes the first that reached; forgotten only when none did and one said so.
-    nonisolated static func race(_ hosts: [String], _ probe: @escaping @Sendable (String) async -> Reach?) async -> Reach? {
-        guard !hosts.isEmpty else { return nil }
-        return await withTaskGroup(of: Reach?.self) { group in
-            for host in hosts { group.addTask { await probe(host) } }
-            var forgotten = false
-            while let answer = await group.next() {
-                switch answer {
-                case .reached?:
-                    group.cancelAll()
-                    return answer
-                case .forgotten?: forgotten = true
-                default: break
-                }
-            }
-            return forgotten ? Reach.forgotten : nil
-        }
     }
 }

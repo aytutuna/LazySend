@@ -48,15 +48,24 @@ final class HostFixture {
     /// Pairs a guest phone through the open pairing code and the approval prompt.
     func pair(_ name: String = "Pixel", id: String = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
               allow: Bool = true) async throws -> Guest {
-        let code = try PairingCode.parse(try XCTUnwrap(host.pairing).link)
-        let client = LinkClient(endpoint: Endpoint(host: "127.0.0.1", port: code.port), pin: code.pin)
-        let answer = Task { try await client.pair(token: code.token, phoneId: id, phoneName: name, appVersion: "1.0", platform: "android") }
+        let link = try XCTUnwrap(host.pairing).link
+        let answer = Task { try await Guest.pair(link: link, id: id, name: name) }
         let asked = await until { self.host.approval != nil }
         XCTAssertTrue(asked)
         host.answerApproval(allow)
-        let response = try await answer.value
-        return Guest(id: id, hostId: response.desktopId,
-                     client: LinkClient(endpoint: client.endpoint, pin: code.pin, credentials: Credentials(deviceId: id, secret: response.deviceSecret)))
+        return try await answer.value
+    }
+
+    /// What waits for the guest on this phone, as the guest would be told.
+    func pending(_ guest: Guest) -> [Pending] {
+        (host.service?.outbox.pending(guest.id) ?? []).map {
+            Pending(kind: $0.kind, text: $0.text, url: $0.url, name: $0.name, size: $0.size, clip: $0.clip, sourceId: $0.sourceId,
+                    taken: $0.taken.map { ISO8601DateFormatter().string(from: $0) })
+        }
+    }
+
+    var guestFolder: URL {
+        env.support.appendingPathComponent("guest-side", isDirectory: true)
     }
 
     func until(timeout: TimeInterval = 10, _ condition: @MainActor () -> Bool) async -> Bool {
@@ -83,10 +92,15 @@ final class HostFixture {
     }
 }
 
-struct Guest {
-    var id: String
-    var hostId: String
-    var client: LinkClient
+struct Pending {
+    var kind: String
+    var text: String?
+    var url: String?
+    var name: String?
+    var size: Int64?
+    var clip: Bool?
+    var sourceId: String?
+    var taken: String?
 }
 
 @MainActor
@@ -150,8 +164,7 @@ final class HostModelTests: XCTestCase {
     func testTheApprovalShowsTheMatchDigitsOfTheWayItCameIn() async throws {
         await fixture.startReceiving()
         let code = try PairingCode.parse(try XCTUnwrap(host.pairing).link)
-        let client = LinkClient(endpoint: Endpoint(host: "127.0.0.1", port: code.port), pin: code.pin)
-        let answer = Task { try await client.pair(token: code.token, phoneId: "phone-0001", phoneName: "Pixel", appVersion: "1.0") }
+        let answer = Task { try await Guest.pair(link: code.uri, id: "phone-0001", name: "Pixel") }
         let asked = await fixture.until { host.approval != nil }
         XCTAssertTrue(asked)
         XCTAssertEqual(host.approval?.name, "Pixel")
@@ -163,9 +176,8 @@ final class HostModelTests: XCTestCase {
     func testAMadeUpPlatformIsNotShownInTheApproval() async throws {
         await fixture.startReceiving()
         let code = try PairingCode.parse(try XCTUnwrap(host.pairing).link)
-        let client = LinkClient(endpoint: Endpoint(host: "127.0.0.1", port: code.port), pin: code.pin)
         let long = String(repeating: "x", count: 8000)
-        let answer = Task { try await client.pair(token: code.token, phoneId: "phone-0002", phoneName: "Pixel", appVersion: "1.0", platform: long) }
+        let answer = Task { try await Guest.pair(link: code.uri, id: "phone-0002", name: "Pixel", platform: long) }
         let asked = await fixture.until { host.approval != nil }
         XCTAssertTrue(asked)
         XCTAssertEqual(host.approval?.platform, "")
@@ -188,8 +200,7 @@ final class HostModelTests: XCTestCase {
     func testAPairingWithoutAnAnswerIsDeclined() async throws {
         await fixture.startReceiving()
         let code = try PairingCode.parse(try XCTUnwrap(host.pairing).link)
-        let client = LinkClient(endpoint: Endpoint(host: "127.0.0.1", port: code.port), pin: code.pin)
-        let answer = Task { try await client.pair(token: code.token, phoneId: "phone-0002", phoneName: "Pixel", appVersion: "1.0") }
+        let answer = Task { try await Guest.pair(link: code.uri, id: "phone-0002", name: "Pixel") }
         let asked = await fixture.until { host.approval != nil }
         XCTAssertTrue(asked)
         // Leaving the screen is the same as not answering.
@@ -207,8 +218,8 @@ final class HostModelTests: XCTestCase {
     func testTextAndLinksGoIntoTheTimeline() async throws {
         await fixture.startReceiving()
         let guest = try await fixture.pair("Pixel")
-        _ = try await guest.client.postItem(try ItemRequest.note("see you at five"))
-        _ = try await guest.client.postItem(try ItemRequest.note("https://alazy.app/send/"))
+        try await guest.postNote(try ItemRequest.note("see you at five"))
+        try await guest.postNote(try ItemRequest.note("https://alazy.app/send/"))
         let arrived = await fixture.until { model.timeline.entries.filter { $0.direction == .received }.count == 2 }
         XCTAssertTrue(arrived)
         let text = try XCTUnwrap(model.timeline.entries.first { $0.kind == .text })
@@ -222,8 +233,8 @@ final class HostModelTests: XCTestCase {
     func testAClipNoteFromAGuestIsMarkedAndShowsTheBanner() async throws {
         await fixture.startReceiving()
         let guest = try await fixture.pair("Pixel")
-        _ = try await guest.client.postItem(try ItemRequest.note("see you at five"))
-        _ = try await guest.client.postItem(try ItemRequest.note("the door code is 4821", clip: true))
+        try await guest.postNote(try ItemRequest.note("see you at five"))
+        try await guest.postNote(try ItemRequest.note("the door code is 4821", clip: true))
         let arrived = await fixture.until { model.timeline.entries.filter { $0.direction == .received }.count == 2 }
         XCTAssertTrue(arrived)
         XCTAssertEqual(model.timeline.entries.first { $0.title == "see you at five" }?.clip, nil)
@@ -241,7 +252,7 @@ final class HostModelTests: XCTestCase {
         _ = try await model.sendCameraPhoto(Data([0xFF, 0xD8, 0xFF, 0xD9]), to: target)
         let queued = await fixture.until { model.timeline.entries.filter { $0.direction == .sent }.count == 3 }
         XCTAssertTrue(queued)
-        let items = try await guest.client.outbox(wait: 0).items
+        let items = fixture.pending(guest)
         XCTAssertEqual(items.count, 3)
         XCTAssertEqual(items.first { $0.text == "the door code is 4821" }?.clip, true)
         XCTAssertNil(items.first { $0.text == "not for the clipboard" }?.clip)
@@ -309,8 +320,7 @@ final class HostModelTests: XCTestCase {
         await fixture.startReceiving()
         let guest = try await fixture.pair("Pixel")
         let content = Data((0..<5000).map { UInt8(truncatingIfNeeded: $0) })
-        let state = try await guest.client.postItem(ItemRequest(kind: "file", name: "report.pdf", size: Int64(content.count)))
-        _ = try await guest.client.putChunk(id: state.id, offset: 0, data: content, onBytes: { _ in })
+        try await guest.postFile(name: "report.pdf", content: content)
         let arrived = await fixture.until { model.timeline.entries.contains { $0.kind == .file && $0.direction == .received } }
         XCTAssertTrue(arrived)
         let url = fixture.env.documents.appendingPathComponent("Pixel/report.pdf")
@@ -325,10 +335,7 @@ final class HostModelTests: XCTestCase {
         let guest = try await fixture.pair("Pixel")
         let content = Data(repeating: 9, count: 2000)
         for index in 1...2 {
-            let request = ItemRequest(kind: "file", name: "IMG_\(index).jpg", size: Int64(content.count), modified: "2025-03-14T12:00:00Z",
-                                      sourceId: "asset-\(index)")
-            let state = try await guest.client.postItem(request)
-            _ = try await guest.client.putChunk(id: state.id, offset: 0, data: content, onBytes: { _ in })
+            try await guest.postFile(name: "IMG_\(index).jpg", content: content, sourceId: "asset-\(index)", modified: Date(timeIntervalSince1970: 1_741_953_600))
         }
         let arrived = await fixture.until { model.timeline.get("in-gallery-" + guest.id)?.count == 2 }
         XCTAssertTrue(arrived)
@@ -338,7 +345,7 @@ final class HostModelTests: XCTestCase {
         let folder = fixture.env.documents.appendingPathComponent("Pixel/Gallery", isDirectory: true)
         let months = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         XCTAssertEqual(months.count, 1)
-        let missing = try await guest.client.galleryMissing(["asset-1", "asset-2", "asset-3"])
+        let missing = try await guest.galleryMissing(["asset-1", "asset-2", "asset-3"])
         XCTAssertEqual(missing, ["asset-3"])
     }
 
@@ -351,10 +358,10 @@ final class HostModelTests: XCTestCase {
         let waiting = model.timeline.entries.filter { $0.direction == .sent }
         XCTAssertEqual(waiting.count, 2)
         XCTAssertTrue(waiting.allSatisfy { $0.state == .active && $0.pcName == "Pixel" })
-        let reply = try await guest.client.outbox(wait: 0)
-        XCTAssertEqual(reply.items.map(\.kind), ["link", "text"])
-        XCTAssertEqual(reply.items.map { $0.url ?? $0.text }, ["https://alazy.app/send/", "the door code is 4821"])
-        for item in reply.items { try await guest.client.acknowledge(item.id) }
+        let reply = fixture.pending(guest)
+        XCTAssertEqual(reply.map(\.kind), ["link", "text"])
+        XCTAssertEqual(reply.map { $0.url ?? $0.text }, ["https://alazy.app/send/", "the door code is 4821"])
+        _ = try await guest.collect(into: fixture.guestFolder)
         let delivered = await fixture.until { model.timeline.entries.filter { $0.direction == .sent }.allSatisfy { $0.state == .done } }
         XCTAssertTrue(delivered)
     }
@@ -376,15 +383,12 @@ final class HostModelTests: XCTestCase {
         XCTAssertEqual(queued, 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
         XCTAssertEqual(fixture.staged().count, 1)
-        let pending = try await guest.client.outbox(wait: 0).items
+        let pending = fixture.pending(guest)
         let item = try XCTUnwrap(pending.first)
         XCTAssertEqual(item.name, "holiday.mp4")
         XCTAssertEqual(item.size, Int64(content.count))
-        var received = Data()
-        try await guest.client.download(id: item.id, from: 0, onStart: { _, _ in }, sink: { received.append($0) })
-        XCTAssertEqual(received, content)
-        XCTAssertEqual(fixture.staged().count, 1)
-        try await guest.client.acknowledge(item.id)
+        let taken = try await guest.collect(into: fixture.guestFolder)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: try XCTUnwrap(taken.first?.path))), content)
         let cleaned = await fixture.until { fixture.staged().isEmpty }
         XCTAssertTrue(cleaned)
         let done = await fixture.until { model.timeline.entries.first { $0.kind == .file }?.state == .done }
@@ -440,14 +444,14 @@ final class HostModelTests: XCTestCase {
         model.startGalleryFeed(for: target)
         let queued = await fixture.until { self.host.feeds[guest.id]?.total == 30 && self.fixture.staged().count == 20 }
         XCTAssertTrue(queued)
-        let items = try await guest.client.outbox(wait: 0).items
+        let items = fixture.pending(guest)
         XCTAssertEqual(items.count, 20)
         XCTAssertEqual(items[0].sourceId, "asset-1#photo")
         XCTAssertEqual(items[0].taken, "2021-03-15T12:00:00Z")
-        for item in items { try await guest.client.acknowledge(item.id) }
+        _ = try await guest.collect(into: fixture.guestFolder)
         let finished = await fixture.until { self.host.feeds[guest.id]?.sent == 20 && self.fixture.staged().count == 10 }
         XCTAssertTrue(finished)
-        for item in try await guest.client.outbox(wait: 0).items { try await guest.client.acknowledge(item.id) }
+        _ = try await guest.collect(into: fixture.guestFolder)
         let done = await fixture.until { self.host.feeds[guest.id] == GalleryFeedProgress(sent: 30, total: 30, done: true) }
         XCTAssertTrue(done)
         XCTAssertTrue(fixture.staged().isEmpty)
@@ -504,7 +508,7 @@ final class HostModelTests: XCTestCase {
         model.stopGalleryFeed(for: target)
         let stopped = await fixture.until { self.fixture.staged().isEmpty && self.host.feeds.isEmpty }
         XCTAssertTrue(stopped)
-        let left = try await guest.client.outbox(wait: 0).items
+        let left = fixture.pending(guest)
         XCTAssertTrue(left.isEmpty)
     }
 
@@ -547,7 +551,7 @@ final class HostModelTests: XCTestCase {
         model.drainShareQueue()
         let queued = await fixture.until { model.queue.items().isEmpty }
         XCTAssertTrue(queued)
-        let items = try await guest.client.outbox(wait: 0).items
+        let items = fixture.pending(guest)
         XCTAssertEqual(Set(items.map(\.kind)), ["text", "file"])
         XCTAssertEqual(items.first { $0.kind == "file" }?.name, "photo.jpg")
         XCTAssertEqual(items.first { $0.kind == "text" }?.text, "from the share sheet")
@@ -603,7 +607,7 @@ final class HostModelTests: XCTestCase {
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertEqual(model.queue.items().count, 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: model.queue.dataURL(try XCTUnwrap(model.queue.items().first).id).path))
-        let pending = try await guest.client.outbox(wait: 0).items
+        let pending = fixture.pending(guest)
         XCTAssertTrue(pending.isEmpty)
     }
 
@@ -614,7 +618,7 @@ final class HostModelTests: XCTestCase {
         model.drainShareQueue()
         let queued = await fixture.until { model.queue.items().isEmpty }
         XCTAssertTrue(queued)
-        let pending = try await guest.client.outbox(wait: 0).items
+        let pending = fixture.pending(guest)
         XCTAssertEqual(pending.first?.name, "_evil_name.jpg")
         XCTAssertEqual(fixture.staged().count, 1)
     }

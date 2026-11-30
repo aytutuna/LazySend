@@ -62,6 +62,7 @@ final class AppModel: ObservableObject {
     let env: AppEnvironment
     let store: PcStore
     let connector: PcConnector
+    let link: GuestLink
     let timeline: Timeline
     let queue: ShareQueue
     let host: HostModel
@@ -92,7 +93,7 @@ final class AppModel: ObservableObject {
     private var galleryRun = 0
     private var gallerySaved = 0
     private var watchers: [String: Task<Void, Never>] = [:]
-    private var collectors: [String: OutboxCollector] = [:]
+    private var collectors: [String: (PcCollector, ReceiveHandler)] = [:]
     private var jobs: [Job] = []
     private var pump: Task<Void, Never>?
     private var alongside: [String: Task<Void, Never>] = [:]
@@ -116,6 +117,7 @@ final class AppModel: ObservableObject {
         self.saved = saved
         gallery = GalleryIndex(directory: env.support.appendingPathComponent("guest-index", isDirectory: true))
         connector = PcConnector(store: store, discovery: env.discovery)
+        link = GuestLink(store: store, connector: connector)
         queue = ShareQueue(root: env.folder)
         host = HostModel(env: env, phoneId: { store.phoneId }, timeline: timeline, saved: saved)
         savesToPhotos = env.defaults.bool(forKey: Keys.photos)
@@ -231,20 +233,21 @@ final class AppModel: ObservableObject {
                 return
             }
             links[id] = reached.link
-            guard let collector = outboxCollector(for: id) else { return }
+            guard let (collector, handler) = outboxCollector(for: id) else { return }
             do {
-                if let pc = store.get(id), let waiting = try? await reached.client.outbox(wait: 0), !waiting.more {
-                    ReceiveHandler.removeStaleParts(folder: env.documents, pcName: pc.name, keeping: Set(waiting.items.map(\.id)))
-                }
+                handler.removeStaleParts()
                 while true {
-                    _ = try await collector.collect(api: reached.client, wait: LinkProtocol.maxOutboxWait)
+                    _ = try await collector.collect(wait: LinkProtocol.maxOutboxWait, sink: handler)
                 }
             } catch is CancellationError {
                 return
             } catch {
-                if (error as? LinkError)?.status == 401 {
-                    lostPc(id)
-                    return
+                if let failure = error as? LinkError {
+                    if failure.status == 401 {
+                        lostPc(id)
+                        return
+                    }
+                    if failure.code == "diskFull" || failure.code == "folderUnusable" { handler.storageProblem(failure.localizedDescription) }
                 }
                 links[id] = nil
                 try? await Task.sleep(nanoseconds: UInt64(Double.random(in: 2...5) * 1_000_000_000))
@@ -252,15 +255,20 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func outboxCollector(for id: String) -> OutboxCollector? {
-        if let existing = collectors[id] { return existing }
+    private func outboxCollector(for id: String) -> (PcCollector, ReceiveHandler)? {
+        if let existing = collectors[id], existing.0.isCurrent { return existing }
         guard let pc = store.get(id) else { return nil }
         let name = pc.name
-        let handler = ReceiveHandler(pcId: pc.id, pcName: pc.name, timeline: timeline, folder: env.documents, notifier: env.notifier, defaults: env.defaults, saved: saved,
-                                     gallery: gallery, onClip: { [weak self] content in self?.clipped(content, from: name) })
-        let made = OutboxCollector(handler: handler)
-        collectors[id] = made
-        return made
+        let handler = ReceiveHandler(pcId: pc.id, pcName: pc.name, timeline: timeline, folder: env.documents, staging: staging, notifier: env.notifier,
+                                     defaults: env.defaults, saved: saved, onClip: { [weak self] content in self?.clipped(content, from: name) })
+        guard let made = try? PcCollector(pc: pc, store: store, root: staging, indexDirectory: gallery.directory, platform: LinkPlatform()) else { return nil }
+        collectors[id] = (made, handler)
+        return (made, handler)
+    }
+
+    // Where the link core writes what a computer sends, until the file is moved to Documents (or the library) and acknowledged.
+    private var staging: URL {
+        env.support.appendingPathComponent("Incoming", isDirectory: true)
     }
 
     // The pasteboard is written at once, also while the app is in the background, and off the main actor, since reading a big
@@ -292,7 +300,7 @@ final class AppModel: ObservableObject {
     func pair(_ code: PairingCode) async throws -> PairedPc {
         if env.pairDelay > 0 { try await Task.sleep(nanoseconds: UInt64(env.pairDelay * 1_000_000_000)) }
         let pc = try await Pairing.pair(code, phoneName: env.phoneName, appVersion: env.appVersion,
-                                    platform: UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "ios", connector: connector, store: store)
+                                        platform: UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "ios", store: store)
         refreshPcs()
         select(pc.id)
         env.notifier.ask()
@@ -303,9 +311,7 @@ final class AppModel: ObservableObject {
     func remove(_ pc: PairedPc) async {
         watchers[pc.id]?.cancel()
         watchers[pc.id] = nil
-        if let reached = await connector.connect(pc, search: false).reached {
-            try? await reached.client.forgetSelf()
-        }
+        await link.forget(pc)
         store.remove(pc.id)
         forgetGallery(of: pc)
         collectors[pc.id] = nil
@@ -315,7 +321,7 @@ final class AppModel: ObservableObject {
 
     private func forgetGallery(of pc: PairedPc) {
         gallery.clear(pc.id)
-        ReceiveHandler.discardParts(folder: env.documents, pcName: pc.name)
+        collectors[pc.id]?.1.discardParts()
     }
 
     func setSavesToPhotos(_ on: Bool) {
@@ -632,17 +638,11 @@ final class AppModel: ObservableObject {
         let items = await env.photos.items(saved.all)
         let connector = self.connector
         let sync = GallerySync(
-            items: items,
+            items: items, link: link, pc: pc,
             awaitReachable: { [weak self] in
-                guard let reached = try await connector.awaitReachable(pc.id) else { return nil }
+                guard let reached = try await connector.awaitReachable(pc.id) else { return false }
                 await self?.noteLink(reached.link, for: pc.id)
-                return reached.client
-            },
-            reconnect: {
-                guard let again = await connector.connect(pc, search: false).reached else {
-                    throw LinkError.network(String(localized: "\(pc.name) is not reachable"))
-                }
-                return again.client
+                return true
             },
             report: { [weak self] progress in
                 Task { @MainActor in self?.galleryProgress(progress, run: run, pc: pc) }
@@ -814,11 +814,11 @@ final class AppModel: ObservableObject {
     }
 
     private func post(_ request: ItemRequest, to pc: PairedPc, entryId: String, at: Date? = nil) async -> Sent {
-        guard let reached = await reach(pc, entryId: entryId) else { return missed(pc) }
+        guard await reach(pc, entryId: entryId) != nil else { return missed(pc) }
         var request = request
         request.clip = freshClip(request.clip, at: at, entryId: entryId)
         do {
-            _ = try await reached.client.postItem(request)
+            try await link.send(request, to: pc)
             finish(entryId, .done)
             return .done
         } catch is CancellationError {
@@ -878,10 +878,7 @@ final class AppModel: ObservableObject {
         let mime = UTType(filenameExtension: file.pathExtension)?.preferredMIMEType
         let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         let outcome = await upload(file, name: file.lastPathComponent, mime: mime, modified: modified, to: pc, entryId: entryId,
-                                   resumeItemId: resumeItemId, sendId: timeline.get(entryId)?.sendId, clip: clip, at: at) { [weak self] id in
-            self?.timeline.update(entryId) { $0.itemId = id }
-            self?.timeline.save()
-        }
+                                   sendId: timeline.get(entryId)?.sendId, clip: clip, at: at)
         settle(outcome, entryId: entryId)
     }
 
@@ -900,44 +897,32 @@ final class AppModel: ObservableObject {
         timeline.save()
     }
 
-    // `remember` gets the computer's id for the file as soon as it is known, so a later run can carry on with it.
+    // The core carries a send on from where the computer has it by the id of the send, so a later run of the same row goes on, not over.
     private func upload(_ file: URL, name: String, mime: String?, modified: Date?, to pc: PairedPc, entryId: String,
-                        resumeItemId: String? = nil, sendId: String? = nil, clip: Bool? = nil, at: Date? = nil, remember: @escaping @MainActor (String) -> Void) async -> Sent {
-        var request: ItemRequest
+                        sendId: String? = nil, clip: Bool? = nil, at: Date? = nil) async -> Sent {
+        let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0
+        timeline.update(entryId) { $0.totalBytes = size }
+        guard await reach(pc, entryId: entryId) != nil else { return missed(pc) }
+        let fresh = freshClip(clip, at: at, entryId: entryId)
+        let id = sendId ?? newSendId()
+        // The core names a file by its path.
+        let named: URL
         do {
-            request = try await Task.detached { try ItemRequest.file(at: file, name: name, mime: mime, modified: modified, sendId: sendId, clip: clip) }.value
+            named = try await Task.detached { try AppModel.named(file, as: name) }.value
         } catch {
             finish(entryId, .failed, error.localizedDescription)
             return .failed
         }
-        timeline.update(entryId) { $0.totalBytes = request.size ?? 0 }
-        guard let first = await reach(pc, entryId: entryId) else { return missed(pc) }
-        request.clip = freshClip(request.clip, at: at, entryId: entryId)
-        let connector = self.connector
-        var used = false
-        let uploader = Uploader(resumeItemId: resumeItemId) { () async throws -> UploadAPI in
-            if !used {
-                used = true
-                return first.client
-            }
-            guard let again = await connector.connect(pc, search: false).reached else {
-                throw LinkError.network(String(localized: "\(pc.name) is not reachable"))
-            }
-            return again.client
-        }
+        defer { if named != file { try? FileManager.default.removeItem(at: named.deletingLastPathComponent()) } }
         let wire = ProgressWire()
         let show: @Sendable (Int64) -> Void = { [weak self] bytes in
             Task { @MainActor in self?.setBytes(entryId, bytes) }
         }
         do {
-            let result = try await uploader.send(request, source: FileDataSource(url: file), onItem: { id in
-                Task { @MainActor in remember(id) }
-            }, onProgress: { offset in
+            let duplicate = try await link.sendFile(at: named, mime: mime, modified: modified, sendId: id, clip: fresh, to: pc) { offset in
                 if let total = wire.acknowledged(offset) { show(total) }
-            }, onBytes: { sent in
-                if let total = wire.sent(sent) { show(total) }
-            })
-            let detail = result.duplicate ? String(localized: "Already on the PC") : ""
+            }
+            let detail = duplicate ? String(localized: "Already on the PC") : ""
             timeline.update(entryId) {
                 $0.bytes = $0.totalBytes
                 $0.state = .done
@@ -952,6 +937,21 @@ final class AppModel: ObservableObject {
         } catch {
             return failed(error, pc: pc, entryId: entryId)
         }
+    }
+
+    // A file whose name is not the one to send under is linked (or copied) into a folder of its own with that name.
+    nonisolated static func named(_ file: URL, as name: String) throws -> URL {
+        let clean = FileNames.clean(name)
+        guard clean != file.lastPathComponent else { return file }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lazysend-named-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let target = folder.appendingPathComponent(clean)
+        do {
+            try FileManager.default.linkItem(at: file, to: target)
+        } catch {
+            try FileManager.default.copyItem(at: file, to: target)
+        }
+        return target
     }
 
     func drainShareQueue() {
@@ -983,11 +983,8 @@ final class AppModel: ObservableObject {
     private func deliver(_ item: QueuedItem, to pc: PairedPc, entryId: String) async {
         let outcome: Sent
         if item.kind == "file" {
-            let queue = self.queue
             outcome = await upload(queue.dataURL(item.id), name: item.name ?? "file", mime: item.mime, modified: item.modified, to: pc,
-                                   entryId: entryId, resumeItemId: item.itemId, sendId: item.sendId) { id in
-                queue.update(item.id) { $0.itemId = id }
-            }
+                                   entryId: entryId, sendId: item.sendId)
         } else {
             outcome = await post(ItemRequest(kind: item.kind, text: item.text, url: item.url, sendId: item.sendId), to: pc, entryId: entryId)
         }
@@ -1006,8 +1003,8 @@ final class AppModel: ObservableObject {
     func check() async {
         scheduleCheck()
         for pc in store.pcs {
-            guard let reached = await connector.connect(pc, search: false).reached, let collector = outboxCollector(for: pc.id) else { continue }
-            _ = try? await collector.collect(api: reached.client, wait: 0)
+            guard await connector.connect(pc, search: false).reached != nil, let (collector, handler) = outboxCollector(for: pc.id) else { continue }
+            _ = try? await collector.collect(wait: 0, sink: handler)
         }
     }
 

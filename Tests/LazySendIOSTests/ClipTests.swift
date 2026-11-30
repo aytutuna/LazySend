@@ -1,4 +1,5 @@
 #if os(iOS)
+import LazyLinkFfi
 import LazySendKit
 import UIKit
 import UniformTypeIdentifiers
@@ -118,50 +119,35 @@ final class ClipTests: XCTestCase {
         XCTAssertEqual(ext, "png")
     }
 
-    private func makeHandler(_ clips: Clips) -> (ReceiveHandler, URL) {
+    private func makeHandler(_ clips: Clips) -> (handler: ReceiveHandler, staging: URL, folder: URL) {
         let env = AppEnvironment.temporary()
         let timeline = Timeline(file: env.support.appendingPathComponent("timeline.json"))
-        let handler = ReceiveHandler(pcId: "office-pc-0001", pcName: "Office PC", timeline: timeline, folder: env.documents, notifier: .silent,
-                                     defaults: env.defaults, saved: SavedAssets(file: env.support.appendingPathComponent("saved-assets.json")),
-                                     gallery: GalleryIndex(directory: env.support.appendingPathComponent("guest-index")),
+        let staging = env.support.appendingPathComponent("Incoming", isDirectory: true)
+        let handler = ReceiveHandler(pcId: "office-pc-0001", pcName: "Office PC", timeline: timeline, folder: env.documents, staging: staging,
+                                     notifier: .silent, defaults: env.defaults, saved: SavedAssets(file: env.support.appendingPathComponent("saved-assets.json")),
                                      onClip: { clips.add($0) })
-        return (handler, env.documents)
+        return (handler, staging, env.documents)
     }
 
     func testAGuestPutsAClipNoteOnThePasteboardButNotAPlainOne() async {
         let clips = Clips()
-        let (handler, _) = makeHandler(clips)
-        await handler.receiveNote(OutboxEntry(id: "note-0001", kind: "text", text: "plain"))
+        let (handler, _, _) = makeHandler(clips)
+        handler.item(item: SendCollectedItem(id: "note-0001", kind: "text", text: "plain", url: nil, path: nil, size: 0, sourceId: nil, clip: false))
         XCTAssertTrue(clips.all.isEmpty)
-        await handler.receiveNote(OutboxEntry(id: "note-0002", kind: "text", text: "copy me", clip: true))
-        await handler.receiveNote(OutboxEntry(id: "note-0003", kind: "link", url: "https://alazy.app", clip: true))
+        handler.item(item: SendCollectedItem(id: "note-0002", kind: "text", text: "copy me", url: nil, path: nil, size: 0, sourceId: nil, clip: true))
+        handler.item(item: SendCollectedItem(id: "note-0003", kind: "link", text: nil, url: "https://alazy.app", path: nil, size: 0, sourceId: nil, clip: true))
         XCTAssertEqual(clips.all, [.text("copy me"), .link(URL(string: "https://alazy.app")!)])
     }
 
-    func testAGuestPutsAClipFileOnThePasteboardOnlyWhenItArrivesWhole() async throws {
+    func testAGuestPutsAClipFileOnThePasteboardOnceItIsInPlace() throws {
         let clips = Clips()
-        let (handler, folder) = makeHandler(clips)
-        let item = OutboxEntry(id: "item-0001", kind: "file", name: "shot.png", size: 4, mime: "image/png", clip: true)
-        _ = try await handler.prepareFile(item)
-        XCTAssertTrue(clips.all.isEmpty)
-        try handler.write(Data("abcd".utf8), for: item)
-        try await handler.finishFile(item)
+        let (handler, staging, folder) = makeHandler(clips)
+        let computer = staging.appendingPathComponent("Office PC", isDirectory: true)
+        try FileManager.default.createDirectory(at: computer, withIntermediateDirectories: true)
+        let staged = computer.appendingPathComponent("shot.png")
+        try Data("abcd".utf8).write(to: staged)
+        handler.item(item: SendCollectedItem(id: "item-0001", kind: "file", text: nil, url: nil, path: staged.path, size: 4, sourceId: nil, clip: true))
         XCTAssertEqual(clips.all, [.image(folder.appendingPathComponent("shot.png"), .png)])
-    }
-
-    func testAFileThatWentOnFromAnEarlierPartDoesNotTakeThePasteboard() async throws {
-        let clips = Clips()
-        let (handler, folder) = makeHandler(clips)
-        let item = OutboxEntry(id: "item-0001", kind: "file", name: "notes.txt", size: 8, mime: "text/plain", clip: true)
-        _ = try await handler.prepareFile(item)
-        try handler.write(Data("abcd".utf8), for: item)
-        await handler.pause(item)
-        let have = try await handler.prepareFile(item)
-        XCTAssertEqual(have, 4)
-        try handler.write(Data("efgh".utf8), for: item)
-        try await handler.finishFile(item)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("notes.txt").path))
-        XCTAssertTrue(clips.all.isEmpty)
     }
 }
 #endif

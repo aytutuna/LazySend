@@ -19,6 +19,8 @@ public struct SendPaths: Sendable {
     /// The gallery files received as a guest, apart from what phones sent to this computer as a host.
     var guestIndexDirectory: URL { root.appendingPathComponent("guest-index", isDirectory: true) }
     var outboxFile: URL { root.appendingPathComponent("outbox.json") }
+    /// Where the Rust link core keeps what it remembers between runs.
+    public var rustDirectory: URL { root.appendingPathComponent("rust", isDirectory: true) }
 }
 
 struct SettingsFile: Codable {
@@ -31,6 +33,8 @@ public final class SendSettings: @unchecked Sendable {
     let paths: SendPaths
     private let lock = NSLock()
     private var file: SettingsFile
+    /// Told the receive folder in use after each change, so the link core files what arrives from now on there.
+    var didChangeReceiveRoot: ((URL) -> Void)?
 
     public init(paths: SendPaths) {
         self.paths = paths
@@ -63,6 +67,7 @@ public final class SendSettings: @unchecked Sendable {
         file.receiveFolder = folder?.path ?? ""
         file.receiveBookmark = folder == nil ? nil : bookmark
         JsonFile.save(file, to: paths.settingsFile)
+        didChangeReceiveRoot?(file.receiveFolder.isEmpty ? paths.defaultReceiveRoot : URL(fileURLWithPath: file.receiveFolder, isDirectory: true))
     }
 
     public var copyTextToClipboard: Bool {

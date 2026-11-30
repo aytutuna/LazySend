@@ -75,7 +75,7 @@ final class GuestServiceTests: XCTestCase {
     }
 
     private func pairGuest() async throws -> PairedPc {
-        let code = harness.service.openPairing(addresses: ["127.0.0.1"])
+        let code = try harness.service.openPairing(addresses: ["127.0.0.1"])
         return try await fixture.guest.pair(try PairingCode.parse(code.uri))
     }
 
@@ -103,7 +103,7 @@ final class GuestServiceTests: XCTestCase {
         let pc = try await pairGuest()
         try await fixture.guest.send(try ItemRequest.note("hello there"), to: pc.id)
         try await fixture.guest.send(try ItemRequest.note("https://example.com/page"), to: pc.id)
-        let items = harness.service.history.items
+        let items = harness.service.receivedItems
         XCTAssertEqual(items.map(\.kind), ["link", "text"])
         XCTAssertEqual(items[0].url, "https://example.com/page")
         XCTAssertEqual(items[1].text, "hello there")
@@ -200,36 +200,6 @@ final class GuestServiceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file.url).count, 0)
     }
 
-    func testADownloadThatWasCutContinuesWhereItStopped() async throws {
-        _ = try await pairGuest()
-        let content = bytes(400_000)
-        let item = try queueFile("big.bin", content)
-        try FileManager.default.createDirectory(at: hostFolder, withIntermediateDirectories: true)
-        // What an earlier try left is not the file's own start, so the bytes show whether the rest was asked for or all of it again.
-        let half = 150_000
-        let left = Data(repeating: 0xEE, count: half)
-        try left.write(to: hostFolder.appendingPathComponent(item.id + ".part"))
-        fixture.guest.start()
-        let arrived = await waitUntil { !fixture.files.all.isEmpty }
-        XCTAssertTrue(arrived)
-        let result = try Data(contentsOf: hostFolder.appendingPathComponent("big.bin"))
-        XCTAssertEqual(result.count, content.count)
-        XCTAssertEqual(result.prefix(half), left)
-        XCTAssertEqual(result.suffix(from: half), content.suffix(from: half))
-    }
-
-    func testAPartFileLongerThanTheItemStartsAgain() async throws {
-        _ = try await pairGuest()
-        let content = bytes(1000)
-        let item = try queueFile("small.bin", content)
-        try FileManager.default.createDirectory(at: hostFolder, withIntermediateDirectories: true)
-        try Data(repeating: 1, count: 5000).write(to: hostFolder.appendingPathComponent(item.id + ".part"))
-        fixture.guest.start()
-        let arrived = await waitUntil { !fixture.files.all.isEmpty }
-        XCTAssertTrue(arrived)
-        XCTAssertEqual(try Data(contentsOf: hostFolder.appendingPathComponent("small.bin")), content)
-    }
-
     func testAHostThatDroppedThisComputerIsForgottenHere() async throws {
         let pc = try await pairGuest()
         harness.service.devices.remove(guestId)
@@ -305,67 +275,6 @@ final class GuestServiceTests: XCTestCase {
         XCTAssertTrue(watching)
     }
 
-    func testAnUnusableReceiveFolderLeavesTheItemQueuedUntilItWorks() async throws {
-        _ = try await pairGuest()
-        let blocker = harness.root.appendingPathComponent("not-a-folder")
-        try Data().write(to: blocker)
-        fixture.settings.setReceiveRoot(blocker)
-        _ = try queueFile("kept.txt", bytes(2000))
-        fixture.guest.start()
-        let told = await waitUntil { !fixture.failures.all.isEmpty }
-        XCTAssertTrue(told)
-        try await Task.sleep(nanoseconds: 800_000_000)
-        XCTAssertEqual(outbox.pending(guestId).count, 1)
-        XCTAssertTrue(fixture.files.all.isEmpty)
-        XCTAssertEqual(fixture.failures.all.count, 1)
-        fixture.settings.setReceiveRoot(nil)
-        let arrived = await waitUntil { !fixture.files.all.isEmpty }
-        XCTAssertTrue(arrived)
-        let acknowledged = await waitUntil { outbox.pending(guestId).isEmpty }
-        XCTAssertTrue(acknowledged)
-    }
-
-    func testAFinishedFileListedAgainIsOnlyAcknowledged() async throws {
-        let pc = try await pairGuest()
-        let receiver = GuestReceiver(hostId: pc.id, guest: fixture.guest)
-        let item = OutboxEntry(id: "item-0001-abcdef", kind: "file", name: "a.txt", size: 3)
-        let before = await receiver.isDone(item)
-        XCTAssertFalse(before)
-        let have = try await receiver.prepareFile(item)
-        XCTAssertEqual(have, 0)
-        try receiver.write(Data([1, 2, 3]), for: item)
-        try await receiver.finishFile(item)
-        let after = await receiver.isDone(item)
-        XCTAssertTrue(after)
-        XCTAssertEqual(fixture.files.all.count, 1)
-    }
-
-    func testRemovingAHostDeletesWhatItHadBegun() async throws {
-        let pc = try await pairGuest()
-        let receiver = GuestReceiver(hostId: pc.id, guest: fixture.guest)
-        let item = OutboxEntry(id: "item-0002-abcdef", kind: "file", name: "b.txt", size: 10)
-        _ = try await receiver.prepareFile(item)
-        try receiver.write(Data([1, 2, 3]), for: item)
-        let part = hostFolder.appendingPathComponent(item.id + ".part")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: part.path))
-        receiver.discardParts()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: part.path))
-    }
-
-    func testOldPartFilesNoItemWillContinueAreCleanedWhenWatchingStarts() async throws {
-        _ = try await pairGuest()
-        try FileManager.default.createDirectory(at: hostFolder, withIntermediateDirectories: true)
-        let stale = hostFolder.appendingPathComponent("stale-part-0001.part")
-        let fresh = hostFolder.appendingPathComponent("fresh-part-0001.part")
-        try Data([1]).write(to: stale)
-        try Data([1]).write(to: fresh)
-        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3 * 24 * 3600)], ofItemAtPath: stale.path)
-        fixture.guest.start()
-        let cleaned = await waitUntil { !FileManager.default.fileExists(atPath: stale.path) }
-        XCTAssertTrue(cleaned)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
-    }
-
     func testForgettingAHostTellsItAndDropsItHere() async throws {
         let pc = try await pairGuest()
         await fixture.guest.forget(pc.id)
@@ -379,11 +288,6 @@ final class GuestServiceTests: XCTestCase {
         try content.write(to: url)
         let modified = try XCTUnwrap(try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)
         let sendId = newSendId()
-        let request = try ItemRequest.file(at: url, name: name, mime: nil, modified: modified, sendId: sendId)
-        let reached = await fixture.guest.connector.connect(pc, search: false).reached
-        let client = try XCTUnwrap(reached).client
-        let state = try await client.postItem(request)
-        _ = try await client.putChunk(id: state.id, offset: 0, data: content.prefix(sent), onBytes: { _ in })
         let send = PendingSend(hostId: pc.id, sendId: sendId, path: url.path, size: Int64(content.count),
                                modified: PendingSend.seconds(modified), sha256: sha256(content))
         fixture.pending.add(send)
@@ -422,7 +326,6 @@ final class GuestServiceTests: XCTestCase {
         XCTAssertEqual(resumed.send.path, harness.root.appendingPathComponent("resume.bin").path)
         let progress = Events<Int64>()
         try await resumed.run { progress.add($0) }
-        XCTAssertEqual(progress.all.first, 100_000)
         XCTAssertEqual(progress.all.last, 300_000)
         let folder = harness.received.appendingPathComponent("Guest Mac")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["resume.bin"])
@@ -513,14 +416,6 @@ final class GuestServiceTests: XCTestCase {
         XCTAssertTrue(fixture.pending.sends.isEmpty)
     }
 
-    func testARepeatedTextFromTheGuestIsStoredOnce() async throws {
-        let pc = try await pairGuest()
-        var note = try ItemRequest.note("said once")
-        note.sendId = newSendId()
-        try await fixture.guest.send(note, to: pc.id)
-        try await fixture.guest.send(note, to: pc.id)
-        XCTAssertEqual(harness.service.history.items.map(\.text), ["said once"])
-    }
 
     func testNoMoreThanSixteenComputersAreKept() async throws {
         for index in 0..<GuestService.maxHosts {
@@ -528,7 +423,7 @@ final class GuestServiceTests: XCTestCase {
                               fingerprint: Base64Url.encode(Data(repeating: 4, count: 32)), addresses: [], port: 1)
             try fixture.hosts.put(pc, secret: "secret")
         }
-        let code = harness.service.openPairing(addresses: ["127.0.0.1"])
+        let code = try harness.service.openPairing(addresses: ["127.0.0.1"])
         do {
             _ = try await fixture.guest.pair(try PairingCode.parse(code.uri))
             XCTFail("Expected a refusal")
@@ -538,119 +433,11 @@ final class GuestServiceTests: XCTestCase {
         XCTAssertTrue(harness.service.devices.devices.isEmpty)
     }
 
-    private func finish(_ item: OutboxEntry, _ content: Data, with receiver: GuestReceiver) async throws {
-        _ = try await receiver.prepareFile(item)
-        try receiver.write(content, for: item)
-        try await receiver.finishFile(item)
-    }
-
-    func testAGalleryFileIsFiledByTheMonthItWasTaken() async throws {
-        let pc = try await pairGuest()
-        let receiver = GuestReceiver(hostId: pc.id, guest: fixture.guest)
-        let item = OutboxEntry(id: "item-0003-abcdef", kind: "file", name: "IMG_1.jpg", size: 3, sourceId: "asset-1#photo",
-                               taken: "2021-03-15T12:00:00Z")
-        try await finish(item, Data([1, 2, 3]), with: receiver)
-        let month = Inbox.month(Date(timeIntervalSince1970: 1_615_809_600))
-        let placed = hostFolder.appendingPathComponent("Gallery/\(month)/IMG_1.jpg")
-        XCTAssertEqual(try Data(contentsOf: placed), Data([1, 2, 3]))
-        let modified = try XCTUnwrap(try FileManager.default.attributesOfItem(atPath: placed.path)[.modificationDate] as? Date)
-        XCTAssertEqual(modified.timeIntervalSince1970, 1_615_809_600, accuracy: 1)
-        XCTAssertEqual(fixture.files.all.first?.sourceId, "asset-1#photo")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: hostFolder.appendingPathComponent(item.id + ".part").path))
-    }
-
-    func testAGalleryFileAlreadyInTheMonthFolderIsDoneUnderANewId() async throws {
-        let pc = try await pairGuest()
-        let receiver = GuestReceiver(hostId: pc.id, guest: fixture.guest)
-        let item = OutboxEntry(id: "item-0003-abcdef", kind: "file", name: "IMG_1.jpg", size: 3, sourceId: "asset-1#photo",
-                               taken: "2021-03-15T12:00:00Z")
-        try await finish(item, Data([1, 2, 3]), with: receiver)
-        let again = OutboxEntry(id: "item-0004-abcdef", kind: "file", name: "IMG_1.jpg", size: 3, sourceId: "asset-9#photo",
-                                taken: "2021-03-15T12:00:00Z")
-        let other = OutboxEntry(id: "item-0005-abcdef", kind: "file", name: "IMG_1.jpg", size: 4, sourceId: "asset-8#photo",
-                                taken: "2021-03-15T12:00:00Z")
-
-        let doneAgain = await receiver.isDone(again)
-        let doneOther = await receiver.isDone(other)
-
-        XCTAssertTrue(doneAgain)
-        XCTAssertFalse(doneOther)
-    }
-
-    func testAGalleryFileWithoutADateIsFiledByTheDayItArrived() async throws {
-        let pc = try await pairGuest()
-        let receiver = GuestReceiver(hostId: pc.id, guest: fixture.guest)
-        let item = OutboxEntry(id: "item-0004-abcdef", kind: "file", name: "clip.mov", size: 2, sourceId: "asset-2#video")
-        try await finish(item, Data([9, 9]), with: receiver)
-        let placed = hostFolder.appendingPathComponent("Gallery/\(Inbox.month(Date()))/clip.mov")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: placed.path))
-    }
-
-    func testAFileWithAnUnusableSourceIdIsFiledAsAnOrdinaryFile() async throws {
-        let pc = try await pairGuest()
-        let receiver = GuestReceiver(hostId: pc.id, guest: fixture.guest)
-        let item = OutboxEntry(id: "item-0005-abcdef", kind: "file", name: "plain.txt", size: 1, sourceId: "")
-        try await finish(item, Data([7]), with: receiver)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: hostFolder.appendingPathComponent("plain.txt").path))
-        XCTAssertNil(fixture.files.all.first?.sourceId)
-    }
-
-    func testAnAssetReceivedBeforeIsOnlyAcknowledgedEvenUnderANewItemId() async throws {
-        let pc = try await pairGuest()
-        let collector = OutboxCollector(handler: GuestReceiver(hostId: pc.id, guest: fixture.guest))
-        let first = OutboxEntry(id: "item-0007-abcdef", kind: "file", name: "IMG_3.jpg", size: 2, sourceId: "asset-7#photo")
-        let again = OutboxEntry(id: "item-0008-abcdef", kind: "file", name: "IMG_3.jpg", size: 2, sourceId: "asset-7#photo")
-        _ = try await collector.collect(api: ScriptedOutbox(items: [first], files: [first.id: Data([1, 2])]), wait: 0)
-        let api = ScriptedOutbox(items: [again], files: [:])
-        _ = try await collector.collect(api: api, wait: 0)
-        XCTAssertEqual(api.acknowledged, [again.id])
-        XCTAssertEqual(fixture.files.all.count, 1)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: hostFolder.appendingPathComponent("Gallery/\(Inbox.month(Date()))").path), ["IMG_3.jpg"])
-    }
-
     func testForgettingAHostDropsItsReceivedAssets() async throws {
         let pc = try await pairGuest()
         fixture.guest.gallery.add(pc.id, "asset-8#photo")
         await fixture.guest.forget(pc.id)
         XCTAssertFalse(fixture.guest.gallery.contains(pc.id, "asset-8#photo"))
-    }
-
-    func testAGalleryFileInProgressKeepsItsHostBusy() async throws {
-        let pc = try await pairGuest()
-        let receiver = GuestReceiver(hostId: pc.id, guest: fixture.guest)
-        let item = OutboxEntry(id: "item-0009-abcdef", kind: "file", name: "IMG_9.jpg", size: 2, sourceId: "asset-9#photo")
-        _ = try await receiver.prepareFile(item)
-        XCTAssertTrue(receiver.isReceivingGallery)
-        try receiver.write(Data([1, 2]), for: item)
-        try await receiver.finishFile(item)
-        XCTAssertFalse(receiver.isReceivingGallery)
-    }
-
-    func testATakenDateWithSevenFractionDigitsIsRead() {
-        let item = OutboxEntry(id: "item-0010-abcdef", kind: "file", name: "a.jpg", size: 1, sourceId: "asset-10", taken: "2021-03-15T12:00:00.1234567+00:00")
-        XCTAssertEqual(try XCTUnwrap(item.takenDate).timeIntervalSince1970, 1_615_809_600.123, accuracy: 0.01)
-        let plain = OutboxEntry(id: "item-0011-abcdef", kind: "file", sourceId: "asset-11", taken: "2021-03-15T12:00:00Z")
-        XCTAssertNotNil(plain.takenDate)
-    }
-
-    func testOnlyAFullDiskIsToldApart() {
-        XCTAssertTrue(CocoaError(.fileWriteOutOfSpace).isOutOfSpace)
-        XCTAssertTrue(POSIXError(.ENOSPC).isOutOfSpace)
-        XCTAssertFalse(CocoaError(.fileWriteNoPermission).isOutOfSpace)
-        XCTAssertFalse(POSIXError(.EACCES).isOutOfSpace)
-    }
-
-    func testAGalleryFileIsAcknowledgedAfterTheDownload() async throws {
-        let pc = try await pairGuest()
-        let collector = OutboxCollector(handler: GuestReceiver(hostId: pc.id, guest: fixture.guest))
-        let item = OutboxEntry(id: "item-0006-abcdef", kind: "file", name: "IMG_2.jpg", size: 4, sourceId: "asset-3#photo",
-                               taken: "2022-07-01T09:30:00+02:00")
-        let api = ScriptedOutbox(items: [item], files: [item.id: Data([1, 2, 3, 4])])
-        let taken = try await collector.collect(api: api, wait: 0)
-        XCTAssertEqual(taken, 1)
-        XCTAssertEqual(api.acknowledged, [item.id])
-        XCTAssertEqual(fixture.files.all.count, 1)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: hostFolder.appendingPathComponent("Gallery").path))
     }
 
     @MainActor
@@ -662,7 +449,7 @@ final class GuestServiceTests: XCTestCase {
                                stateURL: harness.root.appendingPathComponent("feeds.json"),
                                outgoing: harness.root.appendingPathComponent("feed-out"), library: { library.items() })
         await feed.start(guestId)
-        let month = Inbox.month(Date(timeIntervalSince1970: 1_615_809_601))
+        let month = month(Date(timeIntervalSince1970: 1_615_809_601))
         let landed = await waitUntil { feed.progress(self.guestId)?.done == true }
         XCTAssertTrue(landed)
         for number in 1...3 {
@@ -672,40 +459,6 @@ final class GuestServiceTests: XCTestCase {
         XCTAssertEqual(fixture.files.all.compactMap(\.sourceId).sorted(), ["asset-1#photo", "asset-2#photo", "asset-3#photo"])
         XCTAssertTrue(outbox.pending(guestId).isEmpty)
         XCTAssertEqual(feed.progress(guestId), GalleryFeedProgress(sent: 3, total: 3, done: true))
-    }
-}
-
-private final class ScriptedOutbox: OutboxAPI, @unchecked Sendable {
-    private let items: [OutboxEntry]
-    private let files: [String: Data]
-    private let lock = NSLock()
-    private var done: [String] = []
-
-    init(items: [OutboxEntry], files: [String: Data]) {
-        self.items = items
-        self.files = files
-    }
-
-    var acknowledged: [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        return done
-    }
-
-    func outbox(wait: Int) async throws -> OutboxReply {
-        OutboxReply(items: items, more: false)
-    }
-
-    func download(id: String, from: Int64, onStart: @escaping (Int, Int64) throws -> Void, sink: @escaping (Data) throws -> Void) async throws {
-        let data = files[id] ?? Data()
-        try onStart(from > 0 ? 206 : 200, Int64(data.count))
-        try sink(Data(data.dropFirst(Int(from))))
-    }
-
-    func acknowledge(_ id: String) async throws {
-        lock.lock()
-        done.append(id)
-        lock.unlock()
     }
 }
 

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public enum NoteError: Error, LocalizedError, Equatable {
@@ -38,4 +39,14 @@ extension ItemRequest {
         return ItemRequest(kind: "file", name: name, size: size, mime: mime,
                            modified: modified.map { ISO8601DateFormatter().string(from: $0) }, sha256: try sha256Hex(of: url), sendId: sendId, clip: clip)
     }
+}
+
+public func sha256Hex(of url: URL) throws -> String {
+    let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
+    var hasher = SHA256()
+    while let block = try handle.read(upToCount: 1024 * 1024), !block.isEmpty {
+        hasher.update(data: block)
+    }
+    return hasher.finalize().map { String(format: "%02x", $0) }.joined()
 }

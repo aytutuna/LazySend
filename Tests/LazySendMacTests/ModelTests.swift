@@ -18,7 +18,7 @@ final class ModelFixture {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("lazysend-mac-" + UUID().uuidString, isDirectory: true)
         service = try LinkService(paths: SendPaths(root: root.appendingPathComponent("state"),
                                                    defaultReceiveRoot: root.appendingPathComponent("received")),
-                                  identity: try ModelFixture.identity())
+                                  identity: try ModelFixture.identity(), name: "Test Mac")
         pasteboard = NSPasteboard(name: NSPasteboard.Name("lazysend-test-" + UUID().uuidString))
         model = AppModel(service: service, pasteboard: pasteboard, scratch: root.appendingPathComponent("scratch"))
     }
@@ -42,7 +42,9 @@ final class ModelFixture {
     @discardableResult
     func pair(_ name: String = "Aytu's iPhone") async throws -> PairedDevice {
         let id = newId()
-        _ = try service.devices.pair(id: id, name: name, platform: "ios", appVersion: "1.0", now: Date())
+        if !service.server.isRunning { _ = try await service.start(port: 0) }
+        service.router.approvePairingMatching = { _, _ in true }
+        try await Peer.pair(link: try service.openPairing(addresses: ["127.0.0.1"]).uri, id: id, name: name)
         await settle()
         return try XCTUnwrap(service.devices.devices.first { $0.id == id })
     }
@@ -446,16 +448,16 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(parsed.token, state.code.token)
         model.closePairing()
         XCTAssertNil(model.pairing)
-        XCTAssertNil(fixture.service.pairing)
+        XCTAssertNil(fixture.service.pairingOffer())
     }
 
     func testThePairingSheetHasTheShortCodeAndItsMatchDigits() async throws {
         await model.beginPairing()
         let state = try XCTUnwrap(model.pairing)
-        let session = try XCTUnwrap(fixture.service.pairing)
-        XCTAssertEqual(state.shortCode, session.shortCodeText)
+        let offer = try XCTUnwrap(fixture.service.pairingOffer())
+        XCTAssertEqual(state.shortCode, offer.shortCodeText)
         XCTAssertEqual(state.shortCode.count, 9)
-        XCTAssertEqual(state.match, SpkiFingerprint.matchCode(fixture.service.fingerprint, shortCode: session.shortCode))
+        XCTAssertEqual(state.match, SpkiFingerprint.matchCode(fixture.service.fingerprint, shortCode: offer.shortCode))
         XCTAssertNotEqual(state.match, state.code.checkCode)
         model.closePairing()
     }
@@ -463,8 +465,7 @@ final class ModelTests: XCTestCase {
     func testTheApprovalShowsTheDigitsOfTheWayThePairingCameIn() async throws {
         await model.beginPairing()
         let state = try XCTUnwrap(model.pairing)
-        let client = LinkClient(endpoint: Endpoint(host: "127.0.0.1", port: state.code.port), pin: fixture.service.fingerprint)
-        let scanned = Task { try await client.pair(token: state.code.token, phoneId: newId(), phoneName: "Pixel 9", appVersion: "1") }
+        let scanned = Task { try await Peer.pair(link: state.code.uri, id: newId(), name: "Pixel 9") }
         await assertEventually { model.approval != nil }
         XCTAssertEqual(model.approval?.match, state.code.checkCode)
         model.answerApproval(true)
@@ -472,7 +473,9 @@ final class ModelTests: XCTestCase {
 
         await model.renewPairing()
         let typed = try XCTUnwrap(model.pairing)
-        let pairing = Task { try await client.pair(token: typed.shortCode, phoneId: newId(), phoneName: "Studio", appVersion: "1", platform: "windows") }
+        let port = state.code.port
+        let code = String(typed.shortCode.filter { $0 != "-" })
+        let pairing = Task { try await Peer.pair(code: code, port: port, id: newId(), name: "Studio", platform: "windows") }
         await assertEventually { model.approval != nil }
         XCTAssertEqual(model.approval?.match, typed.match)
         XCTAssertEqual(model.approval?.platform, "Windows")
@@ -481,7 +484,7 @@ final class ModelTests: XCTestCase {
             _ = try await pairing.value
             XCTFail("Expected a refusal")
         } catch {
-            XCTAssertEqual((error as? LinkError)?.code, "declined")
+            XCTAssertEqual((error as? PeerRefused)?.code, "declined")
         }
         model.closePairing()
     }
@@ -489,13 +492,12 @@ final class ModelTests: XCTestCase {
     func testAPhonePairsThroughTheModelsPrompt() async throws {
         await model.beginPairing()
         let state = try XCTUnwrap(model.pairing)
-        let client = LinkClient(endpoint: Endpoint(host: "127.0.0.1", port: state.code.port), pin: fixture.service.fingerprint)
         let id = newId()
-        let pairing = Task { try await client.pair(token: state.code.token, phoneId: id, phoneName: "Pixel 9", appVersion: "1") }
+        let pairing = Task { try await Peer.pair(link: state.code.uri, id: id, name: "Pixel 9") }
         await assertEventually { model.approval != nil }
         model.answerApproval(true)
-        let answer = try await pairing.value
-        XCTAssertFalse(answer.deviceSecret.isEmpty)
+        let secret = try await pairing.value
+        XCTAssertFalse(secret.isEmpty)
         await assertEventually { model.pairing?.pairedName == "Pixel 9" }
         XCTAssertEqual(model.phones.map(\.name), ["Pixel 9"])
         model.closePairing()

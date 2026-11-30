@@ -104,7 +104,6 @@ public final class AppModel: ObservableObject {
     private var startError: String?
     private var reconciling = false
     private var reconcileAgain = false
-    private let locator = FileLocator()
     private var receiveScope: URL?
     private var clipFiles: [URL] = []
     private var clipDevice = ""
@@ -124,7 +123,7 @@ public final class AppModel: ObservableObject {
         receiveFolder = service.settings.receiveRoot.path
         wire()
         refreshPhones()
-        for item in service.history.items.reversed() { addText(item, arrived: false) }
+        for item in service.receivedItems.reversed() { addText(item, arrived: false) }
         for phone in service.devices.devices {
             // pending lists clip items first; the rows go by the time they were queued.
             for waiting in service.outbox.pending(phone.id).sorted(by: { $0.queued < $1.queued }) { addSent(waiting, deviceName: phone.name) }
@@ -142,8 +141,6 @@ public final class AppModel: ObservableObject {
         service.outbox.onChange = { [weak self] in
             Task { @MainActor in self?.refreshSent() }
         }
-        let locator = self.locator
-        service.outbox.locate = { item in locator.locate(item) }
         service.devices.onChange = { [weak self] in
             Task { @MainActor in
                 self?.refreshPhones()
@@ -308,12 +305,14 @@ public final class AppModel: ObservableObject {
                 return
             }
         }
-        let code = service.openPairing()
-        var state = PairingState(code: code, remaining: Int(PairingSession.lifetime))
-        if let session = service.pairing {
-            state.shortCode = session.shortCodeText
-            state.match = SpkiFingerprint.matchCode(service.fingerprint, shortCode: session.shortCode)
+        guard let offer = try? service.openPairing(), let code = try? PairingCode.parse(offer.uri) else {
+            notice = "Lazy Send found no network address to pair on."
+            updateStatus()
+            return
         }
+        var state = PairingState(code: code, remaining: Int(PairingOffer.lifetime))
+        state.shortCode = offer.shortCodeText
+        state.match = offer.match
         pairing = state
         updateStatus()
     }
@@ -379,9 +378,9 @@ public final class AppModel: ObservableObject {
         if seen != phones { phones = seen }
         finishGalleries(now: now)
         guard var state = pairing else { return }
-        if let session = service.pairing {
-            state.remaining = Int(session.remaining(at: now).rounded(.up))
-            if let code = service.pairingCode(), code != state.code { state.code = code }
+        if let offer = service.pairingOffer(), let code = try? PairingCode.parse(offer.uri) {
+            state.remaining = max(Int(offer.expires.timeIntervalSince(now).rounded(.up)), 0)
+            if code != state.code { state.code = code }
         } else if state.pairedName == nil {
             state.remaining = 0
         }
@@ -453,7 +452,7 @@ public final class AppModel: ObservableObject {
 
     /// A gallery row is done once nothing has arrived for a while and the phone has nothing more in progress.
     func finishGalleries(now: Date) {
-        let busy = Set(service.inbox.transfers.filter { $0.isGallery }.map(\.deviceId)).union(guest?.hostsReceivingGallery ?? [])
+        let busy = service.inbox.galleryDevices.union(guest?.hostsReceivingGallery ?? [])
         for index in timeline.indices where timeline[index].kind == .gallery && timeline[index].active {
             guard now.timeIntervalSince(timeline[index].lastArrival) > AppModel.galleryIdle, !busy.contains(timeline[index].deviceId) else { continue }
             timeline[index].active = false
@@ -588,7 +587,6 @@ public final class AppModel: ObservableObject {
 
     /// Waiting items that left the outbox were picked up by the phone, or withdrawn here.
     private func refreshSent() {
-        locator.keep(Set(service.outbox.all.map { $0.id }))
         let paired = Set(service.devices.devices.map(\.id))
         for index in timeline.indices where timeline[index].sent && timeline[index].canCancel {
             guard let outboxId = timeline[index].outboxId, service.outbox.find(timeline[index].deviceId, outboxId) == nil else { continue }
@@ -839,37 +837,6 @@ public final class AppModel: ObservableObject {
     static func png(_ image: NSImage) -> Data? {
         guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
         return rep.representation(using: .png, properties: [:])
-    }
-}
-
-/// Opens the files of a queued item again after the sandbox forgot their paths, by the bookmark kept with the item.
-final class FileLocator: @unchecked Sendable {
-    private let lock = NSLock()
-    private var scopes: [String: URL] = [:]
-
-    /// One access per queued item, kept until the item leaves the queue, so a download that resumes does not open
-    /// the file again.
-    func locate(_ item: OutboxItem) -> URL? {
-        if let path = item.path, FileManager.default.isReadableFile(atPath: path) { return URL(fileURLWithPath: path) }
-        lock.lock()
-        defer { lock.unlock() }
-        if let url = scopes[item.id] { return url }
-        guard let bookmark = item.bookmark else { return item.path.map { URL(fileURLWithPath: $0) } }
-        var stale = false
-        guard let url = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale),
-              url.startAccessingSecurityScopedResource() else { return nil }
-        scopes[item.id] = url
-        return url
-    }
-
-    /// Lets go of the files of items that are no longer queued.
-    func keep(_ ids: Set<String>) {
-        lock.lock()
-        defer { lock.unlock() }
-        for (id, url) in scopes where !ids.contains(id) {
-            url.stopAccessingSecurityScopedResource()
-            scopes[id] = nil
-        }
     }
 }
 

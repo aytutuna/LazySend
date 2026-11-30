@@ -1,4 +1,5 @@
 import Foundation
+import LazyLinkFfi
 
 public enum PairingError: Error, LocalizedError, Equatable {
     case unreachable
@@ -19,59 +20,73 @@ public enum PairingError: Error, LocalizedError, Equatable {
     }
 }
 
-public enum Pairing {
-    /// Pairs with the computer in `code`: the first address that answers with its key gets the request, and
-    /// the computer's user is asked to approve it. The pairing is kept only once its secret is saved.
-    public static func pair(_ code: PairingCode, phoneName: String, appVersion: String, platform: String = "ios",
-                            connector: PcConnector, store: PcStore) async throws -> PairedPc {
-        guard store.secretsAvailable else { throw PairingError.notKept }
-        guard let reached = await connector.reachForPairing(addresses: code.addresses, port: code.port, pin: code.pin) else {
-            throw PairingError.unreachable
-        }
-        return try await finish(token: code.token, client: reached.client, host: reached.host, pin: code.pin, desktopId: code.desktopId,
-                                name: code.name, known: code.addresses, port: code.port, phoneName: phoneName,
-                                appVersion: appVersion, platform: platform, store: store)
+private final class Comparison: SendMatchConfirm, @unchecked Sendable {
+    private let compare: @Sendable (String) async -> Bool
+
+    init(_ compare: @escaping @Sendable (String) async -> Bool) {
+        self.compare = compare
     }
 
-    /// Pairs with `host` by the short code its screen shows. Its key is not known yet, so it is taken from the first
-    /// answer and `confirm` gets the six digits worked out from it and the code: the user checks them against the
-    /// host's screen, and the code is not sent unless the answer is yes. The pairing request then goes over a
-    /// connection pinned to the key that was met.
+    func confirm(matchCode: String) async -> Bool {
+        await compare(matchCode)
+    }
+}
+
+public enum Pairing {
+    /// Pairs with the computer in `code`: the connection is pinned to its key from the start, and the computer's user is asked to approve.
+    /// The pairing is kept only once its secret is saved.
+    public static func pair(_ code: PairingCode, phoneName: String, appVersion: String, platform: String = "ios", store: PcStore) async throws -> PairedPc {
+        guard store.secretsAvailable else { throw PairingError.notKept }
+        let guest = SendGuestInfo(id: store.phoneId, name: phoneName, platform: platform, appVersion: appVersion)
+        let record: SendHostRecord
+        do {
+            record = try await sendPairWithLink(guest: guest, link: code.uri)
+        } catch let failure as SendFailure {
+            throw error(failure)
+        }
+        guard record.id == code.desktopId else { throw LinkError.badResponse }
+        return try keep(record, name: code.name, known: code.addresses, guest: guest, store: store)
+    }
+
+    /// Pairs with `host` by the short code its screen shows. Its key is not known yet, so it is taken from the first answer and `confirm`
+    /// gets the six digits worked out from it and the code: the user checks them against the host's screen, and the code is not sent
+    /// unless the answer is yes.
     public static func pair(code typed: String, with host: NearbyHost, phoneName: String, appVersion: String, platform: String,
-                            confirm: (String) async -> Bool, connector: PcConnector, store: PcStore) async throws -> PairedPc {
+                            confirm: @escaping @Sendable (String) async -> Bool, store: PcStore) async throws -> PairedPc {
         guard store.secretsAvailable else { throw PairingError.notKept }
         guard let code = ShortCode.normalize(typed) else {
             throw PairingError.refused("A code is 8 letters and digits, like 7KQ2-M9XD.")
         }
-        guard let met = await connector.reachUnpinned(addresses: host.addresses, port: host.port) else { throw PairingError.unreachable }
-        guard await confirm(SpkiFingerprint.matchCode(met.fingerprint, shortCode: code)) else { throw PairingError.notConfirmed }
-        let client = LinkClient(endpoint: met.reached.client.endpoint, pin: met.fingerprint)
-        return try await finish(token: code, client: client, host: met.reached.host, pin: met.fingerprint, desktopId: host.id,
-                                name: host.name, known: host.addresses, port: host.port, phoneName: phoneName,
-                                appVersion: appVersion, platform: platform, store: store)
+        let guest = SendGuestInfo(id: store.phoneId, name: phoneName, platform: platform, appVersion: appVersion)
+        let record: SendHostRecord?
+        do {
+            record = try await sendPairWithCode(guest: guest, addresses: host.addresses, port: UInt16(clamping: host.port), code: code,
+                                                confirm: Comparison(confirm))
+        } catch let failure as SendFailure {
+            throw error(failure)
+        }
+        guard let met = record else { throw PairingError.notConfirmed }
+        guard met.id == host.id else { throw LinkError.badResponse }
+        return try keep(met, name: host.name, known: host.addresses, guest: guest, store: store)
     }
 
-    private static func finish(token: String, client: LinkClient, host: String, pin: Data, desktopId: String, name: String, known: [String],
-                               port: Int, phoneName: String, appVersion: String, platform: String, store: PcStore) async throws -> PairedPc {
-        let answer: PairResponse
-        do {
-            answer = try await client.pair(token: token, phoneId: store.phoneId, phoneName: phoneName, appVersion: appVersion, platform: platform)
-        } catch let error as LinkError {
-            switch error {
-            case .refused: throw PairingError.refused(error.localizedDescription)
-            case .network: throw PairingError.unreachable
-            default: throw error
-            }
+    private static func error(_ failure: SendFailure) -> Error {
+        switch failure {
+        case .Network, .Unexpected: return PairingError.unreachable
+        case .Refused(_, _, let reason, _), .Invalid(let reason): return PairingError.refused(reason)
+        default: return failure.linkError
         }
-        guard answer.desktopId == desktopId, Base64Url.decode(answer.deviceSecret)?.count == 32 else { throw LinkError.badResponse }
-        let shown = DisplayName.clean(answer.desktopName)
-        let pc = PairedPc(id: answer.desktopId, name: shown.isEmpty ? name : shown, fingerprint: Base64Url.encode(pin),
-                          addresses: AddressBook.merged(hello: [host], known: known), port: port, lastAddress: host)
+    }
+
+    private static func keep(_ record: SendHostRecord, name: String, known: [String], guest: SendGuestInfo, store: PcStore) throws -> PairedPc {
+        let shown = DisplayName.clean(record.name)
+        let answered = record.lastAddress.map { [$0] } ?? []
+        let pc = PairedPc(id: record.id, name: shown.isEmpty ? name : shown, fingerprint: Base64Url.encode(record.fingerprint),
+                          addresses: AddressBook.merged(hello: answered, known: known), port: Int(record.port), lastAddress: record.lastAddress)
         do {
-            try store.put(pc, secret: answer.deviceSecret)
+            try store.put(pc, secret: record.secret)
         } catch {
-            let credentials = Credentials(deviceId: store.phoneId, secret: answer.deviceSecret)
-            try? await LinkClient(endpoint: client.endpoint, pin: pin, credentials: credentials).forgetSelf()
+            Task { try? await sendForget(host: record, guestId: guest.id) }
             throw PairingError.notKept
         }
         return pc

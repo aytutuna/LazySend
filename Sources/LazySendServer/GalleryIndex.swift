@@ -3,7 +3,7 @@ import Foundation
 /// The source ids (a phone's own asset ids) already received from each phone, so a gallery sync sends only what
 /// is new. One text file per phone, an id on each line, appended to as files arrive and read whole once per run.
 public final class GalleryIndex: @unchecked Sendable {
-    private let directory: URL
+    public let directory: URL
     private let lock = NSLock()
     private var byDevice: [String: Set<String>] = [:]
 

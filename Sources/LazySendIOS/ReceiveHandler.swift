@@ -1,306 +1,210 @@
 #if os(iOS)
 import Foundation
+import LazyLinkFfi
 import LazySendKit
 import LazySendServer
 import Photos
 import UniformTypeIdentifiers
 
-/// Stores what a computer sends in the app's Documents folder and the timeline. A file is kept as
-/// `<name>.part` until it is whole, so a later try can carry on from its size. Files from the computer's photo
-/// library are filed under `<computer name>/Gallery/YYYY-MM/` and show as one row for the computer.
-final class ReceiveHandler: OutboxHandler, @unchecked Sendable {
+/// Hears what a computer sends and stores it in the app's Documents folder and the timeline. The link core writes a file into the staging
+/// folder (`<staging>/<computer name>/`, a gallery file under `Gallery/YYYY-MM/`) and tells of it before it acknowledges it: the file is
+/// moved to where the person finds it first, so what is acknowledged is saved. A file that cannot be moved stays in staging and is moved on
+/// the next try. Files from the computer's photo library keep their `<computer name>/Gallery/YYYY-MM/` folders and show as one row for the
+/// computer.
+final class ReceiveHandler: SendCollectSink, @unchecked Sendable {
     private let pcId: String
     private let pcName: String
     private let timeline: Timeline
     private let folder: URL
+    private let staging: URL
     private let notifier: Notifier
     private let defaults: UserDefaults
     private let saved: SavedAssets
     private let lock = NSLock()
-    private var handles: [String: FileHandle] = [:]
-    private var parts: [String: URL] = [:]
-    private var lastReport: [String: Date] = [:]
-    private let gallery: GalleryIndex
     private var reportedFull = false
-    // Files that went on from a part left by an earlier try: not a fresh arrival, so they do not take the pasteboard.
-    private var resumedParts = Set<String>()
     private let onClip: (@Sendable (ClipContent) -> Void)?
 
-    init(pcId: String, pcName: String, timeline: Timeline, folder: URL, notifier: Notifier, defaults: UserDefaults, saved: SavedAssets,
-         gallery: GalleryIndex, onClip: (@Sendable (ClipContent) -> Void)? = nil) {
+    init(pcId: String, pcName: String, timeline: Timeline, folder: URL, staging: URL, notifier: Notifier, defaults: UserDefaults, saved: SavedAssets,
+         onClip: (@Sendable (ClipContent) -> Void)? = nil) {
         self.pcId = pcId
         self.pcName = pcName
         self.timeline = timeline
         self.folder = folder
+        self.staging = staging
         self.notifier = notifier
         self.defaults = defaults
         self.saved = saved
-        self.gallery = gallery
         self.onClip = onClip
     }
 
-    private func entryId(_ item: OutboxEntry) -> String {
-        "in-" + item.id
-    }
-
-    private var computerFolder: URL {
-        folder.appendingPathComponent(FileNames.clean(pcName, fallback: "Computer"), isDirectory: true)
+    private func entryId(_ id: String) -> String {
+        "in-" + id
     }
 
     private var galleryRowId: String {
         "in-gallery-" + pcId
     }
 
-    func isDone(_ item: OutboxEntry) async -> Bool {
-        if let source = item.gallerySource { return gallery.contains(pcId, source) }
-        let id = entryId(item)
-        return await MainActor.run { timeline.get(id)?.state == .done }
+    // The core's folder for this computer under staging.
+    private var computerStaging: URL {
+        staging.appendingPathComponent(FileNames.clean(pcName, fallback: "Computer"), isDirectory: true)
     }
 
-    func receiveNote(_ item: OutboxEntry) async {
-        let body = item.text ?? item.url ?? ""
-        guard !body.isEmpty else { return }
-        let entry = TimelineEntry(id: entryId(item), direction: .received, kind: item.kind == "link" ? .link : .text,
-                                  pcName: pcName, title: body, state: .done, clip: item.clip)
-        await MainActor.run { timeline.add(entry) }
-        notifier.post(pcName, body)
-        if item.clip == true, let content = ClipContent.of(kind: item.kind, text: item.text, url: item.url, file: nil) { onClip?(content) }
+    // The timeline belongs to the main thread; the core calls from its own, so a read waits for the main thread and a change is handed to it.
+    private func onMain<T>(_ body: @MainActor () -> T) -> T {
+        if Thread.isMainThread { return MainActor.assumeIsolated(body) }
+        return DispatchQueue.main.sync { MainActor.assumeIsolated(body) }
     }
 
-    func prepareFile(_ item: OutboxEntry) async throws -> Int64 {
-        if item.gallerySource != nil { return try prepareGalleryFile(item) }
-        let id = entryId(item)
-        let previous = await MainActor.run { timeline.get(id) }
-        let fm = FileManager.default
-        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        closeHandle(item.id)
-        let part: URL
-        var have: Int64 = 0
-        if let name = previous?.fileName, name.hasSuffix(".part"), fm.fileExists(atPath: folder.appendingPathComponent(name).path) {
-            part = folder.appendingPathComponent(name)
-            let attributes = try? fm.attributesOfItem(atPath: part.path)
-            have = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
-        } else {
-            let folder = self.folder
-            let name = ReceiveHandler.unique(FileNames.clean(item.name)) {
-                fm.fileExists(atPath: folder.appendingPathComponent($0).path) || fm.fileExists(atPath: folder.appendingPathComponent($0 + ".part").path)
-            }
-            part = folder.appendingPathComponent(name + ".part")
-            guard fm.createFile(atPath: part.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
-        }
-        let handle = try FileHandle(forWritingTo: part)
-        _ = try handle.seekToEnd()
-        lock.lock()
-        handles[item.id] = handle
-        parts[item.id] = part
-        if have > 0 { resumedParts.insert(item.id) }
-        lock.unlock()
-        let entry = TimelineEntry(id: id, time: previous?.time ?? Date(), direction: .received, kind: .file, pcName: pcName,
-                                  title: String(part.lastPathComponent.dropLast(5)), state: .active, bytes: have,
-                                  totalBytes: item.size ?? 0, fileName: part.lastPathComponent, mime: item.mime, clip: item.clip)
-        await MainActor.run { timeline.add(entry) }
-        return have
-    }
-
-    // The part is named by the item's id, which the computer keeps for the item, so a later try finds it.
-    private func prepareGalleryFile(_ item: OutboxEntry) throws -> Int64 {
-        guard isValidId(item.id) else { throw CocoaError(.fileWriteInvalidFileName) }
-        let fm = FileManager.default
-        let part = computerFolder.appendingPathComponent(item.id + ".part")
-        try fm.createDirectory(at: computerFolder, withIntermediateDirectories: true)
-        closeHandle(item.id)
-        var have: Int64 = 0
-        if fm.fileExists(atPath: part.path) {
-            have = ((try? fm.attributesOfItem(atPath: part.path))?[.size] as? NSNumber)?.int64Value ?? 0
-        } else if !fm.createFile(atPath: part.path, contents: nil) {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        let handle = try FileHandle(forWritingTo: part)
-        _ = try handle.seekToEnd()
-        lock.lock()
-        handles[item.id] = handle
-        parts[item.id] = part
-        lock.unlock()
-        return have
-    }
-
-    func resetFile(_ item: OutboxEntry) throws {
-        let handle = try openHandle(for: item)
-        try handle.truncate(atOffset: 0)
-        try handle.seek(toOffset: 0)
-        let id = entryId(item)
-        Task { @MainActor in self.timeline.update(id) { $0.bytes = 0 } }
-    }
-
-    func write(_ data: Data, for item: OutboxEntry) throws {
-        do {
-            try openHandle(for: item).write(contentsOf: data)
-        } catch {
-            guard error.isOutOfSpace else { throw error }
-            // A full disk says nothing about the item: it stays queued, and the user is told once until a file gets through.
-            lock.lock()
-            let first = !reportedFull
-            reportedFull = true
-            lock.unlock()
-            if first {
-                let id = "full-" + pcId
-                let name = pcName
-                Task { @MainActor in
-                    self.timeline.add(TimelineEntry(id: id, direction: .received, kind: .text, pcName: name,
-                                                    title: String(localized: "This phone is out of storage"),
-                                                    detail: String(localized: "Files stay queued on \(name) until there is room."), state: .failed))
-                }
-            }
-            throw StorageUnavailable(reason: error.localizedDescription)
+    func item(item: SendCollectedItem) {
+        switch item.kind {
+        case "text", "link": receiveNote(item)
+        case "file": receiveFile(item)
+        default: break
         }
     }
 
-    func progress(_ item: OutboxEntry, bytes: Int64) {
-        guard item.gallerySource == nil else { return }
-        lock.lock()
-        let now = Date()
-        let due = now.timeIntervalSince(lastReport[item.id] ?? Date.distantPast) >= 0.25
-        if due { lastReport[item.id] = now }
-        lock.unlock()
-        guard due else { return }
-        let id = entryId(item)
-        Task { @MainActor in self.timeline.update(id) { $0.bytes = bytes } }
-    }
-
-    func finishFile(_ item: OutboxEntry) async throws {
-        if item.gallerySource != nil { return try await finishGalleryFile(item) }
-        let id = entryId(item)
-        closeHandle(item.id)
-        lock.lock()
-        let part = parts.removeValue(forKey: item.id)
-        let resumed = resumedParts.remove(item.id) != nil
-        reportedFull = false
-        lock.unlock()
-        guard let part = part else { throw CocoaError(.fileNoSuchFile) }
-        let fm = FileManager.default
-        let folder = self.folder
-        let wanted = String(part.lastPathComponent.dropLast(5))
-        // Another file may have taken the name while this one was coming in.
-        let name = ReceiveHandler.unique(wanted) { fm.fileExists(atPath: folder.appendingPathComponent($0).path) }
-        let target = folder.appendingPathComponent(name)
-        try fm.moveItem(at: part, to: target)
-        let size = item.size ?? 0
-        await MainActor.run {
-            timeline.update(id) {
-                $0.state = .done
-                $0.bytes = size
-                $0.title = name
-                $0.fileName = name
-            }
-            timeline.save()
-        }
-        notifier.post(pcName, name)
-        ReceiveHandler.saveToPhotos(target, mime: item.mime, defaults: defaults, saved: saved)
-        if item.clip == true, !resumed, let content = ClipContent.of(kind: "file", text: nil, url: nil, file: target) { onClip?(content) }
-    }
-
-    private func finishGalleryFile(_ item: OutboxEntry) async throws {
-        closeHandle(item.id)
-        lock.lock()
-        let part = parts.removeValue(forKey: item.id)
-        reportedFull = false
-        lock.unlock()
-        guard let part = part, let month = item.galleryFolder(in: computerFolder) else { throw CocoaError(.fileNoSuchFile) }
-        let fm = FileManager.default
-        try fm.createDirectory(at: month, withIntermediateDirectories: true)
-        let name = ReceiveHandler.unique(FileNames.clean(item.name)) { fm.fileExists(atPath: month.appendingPathComponent($0).path) }
-        let target = month.appendingPathComponent(name)
-        try fm.moveItem(at: part, to: target)
-        if let taken = item.takenDate {
-            try? fm.setAttributes([.modificationDate: taken], ofItemAtPath: target.path)
-        }
-        if let source = item.gallerySource { gallery.add(pcId, source) }
-        let row = galleryRowId
-        let pcName = self.pcName
-        let first = await MainActor.run { () -> Bool in
-            let first = timeline.get(row) == nil
-            if first {
-                timeline.add(TimelineEntry(id: row, direction: .received, kind: .gallery, pcName: pcName,
-                                           title: String(localized: "Photos and videos"), state: .done))
-            }
-            timeline.update(row) {
-                $0.count += 1
-                $0.time = Date()
-            }
-            if (timeline.get(row)?.count ?? 0) % 20 == 0 { timeline.save() }
-            return first
-        }
-        if first { notifier.post(pcName, String(localized: "Receiving photos and videos.")) }
-        ReceiveHandler.saveToPhotos(target, mime: item.mime, taken: item.takenDate, defaults: defaults, saved: saved)
-    }
-
-    func pause(_ item: OutboxEntry) async {
-        closeHandle(item.id)
-        guard item.gallerySource == nil else { return }
-        let id = entryId(item)
-        await MainActor.run {
-            timeline.update(id) { $0.state = .paused }
-            timeline.save()
-        }
-    }
-
-    func fail(_ item: OutboxEntry, reason: String) async {
-        closeHandle(item.id)
-        lock.lock()
-        let part = parts.removeValue(forKey: item.id)
-        lock.unlock()
-        if item.gallerySource != nil, let part = part { try? FileManager.default.removeItem(at: part) }
-        let id = entryId(item)
-        let folder = self.folder
-        let pcName = self.pcName
-        await MainActor.run {
-            if let name = timeline.get(id)?.fileName, name.hasSuffix(".part") {
-                try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
-            }
-            if timeline.get(id) == nil {
-                timeline.add(TimelineEntry(id: id, direction: .received, kind: item.kind == "file" ? .file : .text, pcName: pcName,
-                                           title: item.name ?? item.text ?? item.url ?? "", detail: reason, state: .failed))
+    func failed(id: String, reason: String) {
+        let entry = entryId(id)
+        let name = pcName
+        Task { @MainActor in
+            if self.timeline.get(entry) == nil {
+                self.timeline.add(TimelineEntry(id: entry, direction: .received, kind: .text, pcName: name, title: "", detail: reason, state: .failed))
             } else {
-                timeline.update(id) {
+                self.timeline.update(entry) {
                     $0.state = .failed
                     $0.detail = reason
-                    $0.fileName = nil
                 }
-                timeline.save()
             }
+            self.timeline.save()
         }
     }
 
-    private func openHandle(for item: OutboxEntry) throws -> FileHandle {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let handle = handles[item.id] else { throw CocoaError(.fileWriteUnknown) }
-        return handle
+    private func receiveNote(_ item: SendCollectedItem) {
+        let id = entryId(item.id)
+        let link = item.kind == "link"
+        let body = (link ? item.url : item.text) ?? ""
+        guard !body.isEmpty, !onMain({ timeline.get(id)?.state == .done }) else { return }
+        let entry = TimelineEntry(id: id, direction: .received, kind: link ? .link : .text, pcName: pcName, title: body, state: .done,
+                                  clip: item.clip ? true : nil)
+        Task { @MainActor in self.timeline.add(entry) }
+        notifier.post(pcName, body)
+        if item.clip, let content = ClipContent.of(kind: item.kind, text: item.text, url: item.url, file: nil) { onClip?(content) }
     }
 
-    private func closeHandle(_ id: String) {
+    private func receiveFile(_ item: SendCollectedItem) {
+        guard let path = item.path else { return }
+        guard let target = place(URL(fileURLWithPath: path), gallery: item.sourceId != nil) else { return }
         lock.lock()
-        let handle = handles.removeValue(forKey: id)
-        lastReport[id] = nil
+        reportedFull = false
         lock.unlock()
-        try? handle?.close()
+        let mime = UTType(filenameExtension: target.pathExtension)?.preferredMIMEType
+        if item.sourceId != nil {
+            let taken = (try? target.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            let row = galleryRowId
+            let name = pcName
+            let first = onMain { () -> Bool in
+                let first = timeline.get(row) == nil
+                if first {
+                    timeline.add(TimelineEntry(id: row, direction: .received, kind: .gallery, pcName: name,
+                                               title: String(localized: "Photos and videos"), state: .done))
+                }
+                timeline.update(row) {
+                    $0.count += 1
+                    $0.time = Date()
+                }
+                if (timeline.get(row)?.count ?? 0) % 20 == 0 { timeline.save() }
+                return first
+            }
+            if first { notifier.post(pcName, String(localized: "Receiving photos and videos.")) }
+            ReceiveHandler.saveToPhotos(target, mime: mime, taken: taken, defaults: defaults, saved: saved)
+            return
+        }
+        let size = Int64(clamping: item.size)
+        let entry = TimelineEntry(id: entryId(item.id), direction: .received, kind: .file, pcName: pcName, title: target.lastPathComponent, state: .done,
+                                  bytes: size, totalBytes: size, fileName: target.lastPathComponent, mime: mime, clip: item.clip ? true : nil)
+        Task { @MainActor in
+            self.timeline.add(entry)
+            self.timeline.save()
+        }
+        notifier.post(pcName, target.lastPathComponent)
+        ReceiveHandler.saveToPhotos(target, mime: mime, defaults: defaults, saved: saved)
+        if item.clip, let content = ClipContent.of(kind: "file", text: nil, url: nil, file: target) { onClip?(content) }
     }
 
-    // The part files a computer left in its folder: named by an item's id, which keeps them apart from saved files.
-    private static func partFiles(folder: URL, pcName: String) -> [URL] {
-        let directory = folder.appendingPathComponent(FileNames.clean(pcName, fallback: "Computer"), isDirectory: true)
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        return names.filter { $0.hasSuffix(".part") && isValidId(String($0.dropLast(5))) }.map { directory.appendingPathComponent($0) }
+    /// Moves a file the core has written into its place, under a name nothing has; nil when it could not be moved (it stays where it is).
+    private func place(_ staged: URL, gallery: Bool) -> URL? {
+        let fm = FileManager.default
+        var directory = folder
+        if gallery {
+            // `<staging>/<computer>/Gallery/YYYY-MM/<name>` goes to the same place under the Documents folder.
+            let root = staging.resolvingSymlinksInPath().pathComponents
+            let parts = staged.deletingLastPathComponent().resolvingSymlinksInPath().pathComponents
+            guard parts.count > root.count, Array(parts.prefix(root.count)) == root else { return nil }
+            for part in parts.dropFirst(root.count) { directory.appendPathComponent(part, isDirectory: true) }
+        }
+        do {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            let name = ReceiveHandler.unique(staged.lastPathComponent) { fm.fileExists(atPath: directory.appendingPathComponent($0).path) }
+            let target = directory.appendingPathComponent(name)
+            try fm.moveItem(at: staged, to: target)
+            return target
+        } catch {
+            if (error as NSError).code == CocoaError.fileWriteOutOfSpace.rawValue { storageProblem(error.localizedDescription) }
+            return nil
+        }
+    }
+
+    /// Said once until a file gets through, as the item is asked for every few seconds.
+    func storageProblem(_ reason: String) {
+        lock.lock()
+        let first = !reportedFull
+        reportedFull = true
+        lock.unlock()
+        guard first else { return }
+        let id = "full-" + pcId
+        let name = pcName
+        Task { @MainActor in
+            self.timeline.add(TimelineEntry(id: id, direction: .received, kind: .text, pcName: name,
+                                            title: String(localized: "This phone is out of storage"),
+                                            detail: String(localized: "Files stay queued on \(name) until there is room."), state: .failed))
+        }
+    }
+
+    // Files the core finished that could not be moved yet, and the part files it left: named by an item's id, which keeps them apart.
+    private func leftovers() -> (done: [URL], parts: [URL]) {
+        let fm = FileManager.default
+        var done: [URL] = []
+        var parts: [URL] = []
+        guard let walker = fm.enumerator(at: computerStaging, includingPropertiesForKeys: [.isRegularFileKey]) else { return ([], []) }
+        for case let url as URL in walker where (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
+            if url.pathExtension == "part", isValidId(url.deletingPathExtension().lastPathComponent) {
+                parts.append(url)
+            } else {
+                done.append(url)
+            }
+        }
+        return (done, parts)
+    }
+
+    /// Files that were whole but could not be moved last time are moved now.
+    func placeLeftovers() {
+        for url in leftovers().done {
+            let gallery = url.pathComponents.contains("Gallery")
+            guard let target = place(url, gallery: gallery) else { continue }
+            if gallery { ReceiveHandler.saveToPhotos(target, mime: UTType(filenameExtension: target.pathExtension)?.preferredMIMEType, defaults: defaults, saved: saved) }
+        }
     }
 
     /// The computer was removed, so what it had begun is of no use.
-    static func discardParts(folder: URL, pcName: String) {
-        partFiles(folder: folder, pcName: pcName).forEach { try? FileManager.default.removeItem(at: $0) }
+    func discardParts() {
+        leftovers().parts.forEach { try? FileManager.default.removeItem(at: $0) }
     }
 
-    /// Parts no listed item will continue that nothing has touched for a day.
-    static func removeStaleParts(folder: URL, pcName: String, keeping listed: Set<String>, now: Date = Date()) {
-        for url in partFiles(folder: folder, pcName: pcName) where !listed.contains(String(url.lastPathComponent.dropLast(5))) {
+    /// Parts nothing has touched for a day: the item they were for is gone from the computer's queue. Whole files left behind are moved.
+    func removeStaleParts(now: Date = Date()) {
+        placeLeftovers()
+        for url in leftovers().parts {
             guard let modified = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
                   now.timeIntervalSince(modified) > 24 * 3600 else { continue }
             try? FileManager.default.removeItem(at: url)

@@ -64,7 +64,7 @@ final class HostModel: ObservableObject {
     private let phoneId: () -> String
     private let timeline: Timeline
     private let saved: SavedAssets
-    private var service: LinkService?
+    private(set) var service: LinkService?
     private var feed: GalleryFeed?
     private var foreground = false
     private var receiving = false
@@ -137,10 +137,9 @@ final class HostModel: ObservableObject {
             if let der = SelfSignedCertificate.der(of: identity), let fingerprint = SpkiFingerprint.of(der) {
                 HostModel.forgetPairingsIfKeyChanged(in: root, fingerprint: Base64Url.encode(fingerprint))
             }
-            let made = try LinkService(paths: SendPaths(root: root, defaultReceiveRoot: env.documents), identity: identity, desktopId: id)
-            let name = env.phoneName
-            made.router.desktopName = { name }
-            if let addresses = env.addresses { made.router.addresses = addresses }
+            let platform = env.addresses.map { addresses in LinkPlatform(addresses: addresses) }
+            let made = try LinkService(paths: SendPaths(root: root, defaultReceiveRoot: env.documents), identity: identity, desktopId: id,
+                                       name: env.phoneName, copies: outgoing, platform: platform)
             wire(made)
             service = made
             devices = made.devices.devices
@@ -173,7 +172,7 @@ final class HostModel: ObservableObject {
         let known = (try? String(contentsOf: file, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
         var dropped = false
         if known != fingerprint {
-            for name in ["devices.json", "outbox.json", "Outgoing"] where fm.fileExists(atPath: root.appendingPathComponent(name).path) {
+            for name in ["devices.json", "outbox.json", "Outgoing", "rust"] where fm.fileExists(atPath: root.appendingPathComponent(name).path) {
                 try? fm.removeItem(at: root.appendingPathComponent(name))
                 dropped = true
             }
@@ -207,13 +206,6 @@ final class HostModel: ObservableObject {
         }
         service.server.onFailure = { [weak self] in
             Task { @MainActor in await self?.restart() }
-        }
-        // The container's path can change between launches, so the file is found again by its two last components.
-        let outgoing = self.outgoing
-        service.outbox.locate = { item in
-            guard let path = item.path else { return nil }
-            let url = URL(fileURLWithPath: path)
-            return outgoing.appendingPathComponent(url.deletingLastPathComponent().lastPathComponent).appendingPathComponent(url.lastPathComponent)
         }
     }
 
@@ -336,18 +328,15 @@ final class HostModel: ObservableObject {
     }
 
     private func openPairing(_ service: LinkService) {
-        let code = service.openPairing(addresses: env.addresses?())
-        guard let session = service.pairing else { return }
-        pairing = HostPairing(link: code.uri, shortCode: session.shortCodeText,
-                              match: SpkiFingerprint.matchCode(service.fingerprint, shortCode: session.shortCode),
-                              check: code.checkCode, expires: session.expires)
+        guard let offer = try? service.openPairing(addresses: env.addresses?()) else { return }
+        pairing = HostPairing(link: offer.uri, shortCode: offer.shortCodeText, match: offer.match, check: offer.check, expires: offer.expires)
     }
 
     /// Keeps the shown code current: the addresses as they are now, and whether it can still be used.
     func refresh() {
         guard var state = pairing, let service = service else { return }
-        if let code = service.pairingCode(addresses: env.addresses?()) {
-            if code.uri != state.link { state.link = code.uri }
+        if let offer = service.pairingOffer(addresses: env.addresses?()) {
+            if offer.uri != state.link { state.link = offer.uri }
         } else {
             state.finished = true
         }
@@ -595,7 +584,7 @@ final class HostModel: ObservableObject {
         let code = PairingCode(desktopId: "demo-iphone-0001", name: env.phoneName, fingerprint: Base64Url.encode(fingerprint),
                                addresses: ["192.168.1.24"], port: LinkProtocol.defaultPort, token: Base64Url.encode(Data(repeating: 9, count: 16)))
         pairing = HostPairing(link: code.uri, shortCode: "7KQ2-M9XD", match: SpkiFingerprint.matchCode(fingerprint, shortCode: "7KQ2M9XD"),
-                              check: code.checkCode, expires: Date().addingTimeInterval(PairingSession.lifetime))
+                              check: code.checkCode, expires: Date().addingTimeInterval(PairingOffer.lifetime))
         listening = true
         if ProcessInfo.processInfo.arguments.contains("-demoApproval") {
             approval = HostApproval(name: "Pixel 9", platform: "Android", match: code.checkCode)

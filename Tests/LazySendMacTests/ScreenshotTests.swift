@@ -87,15 +87,15 @@ final class ScreenshotTests: XCTestCase {
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         for index in 0..<24 {
             let url = fixture.root.appendingPathComponent("received/Aytu's iPhone/Gallery/2026-11/IMG_\(index).jpg")
-            model.addFile(ReceivedFile(deviceId: iphone.id, deviceName: iphone.name, url: url, size: 2_000_000, sourceId: "asset-\(index)"))
+            model.addFile(ReceivedFile(deviceId: iphone.id, deviceName: iphone.name, url: url, size: 2_000_000, sourceId: "asset-\(index)", clip: false))
         }
         model.finishGalleries(now: Date().addingTimeInterval(60))
         let photoURL = try photo("Beach.png", sky: CGColor(red: 0.35, green: 0.6, blue: 0.9, alpha: 1), in: work)
-        model.addFile(ReceivedFile(deviceId: iphone.id, deviceName: iphone.name, url: photoURL, size: 1_450_000, sourceId: nil))
-        let link = fixture.service.history.add(iphone, kind: "link", text: nil, url: "https://alazy.app/send/", now: Date())
+        model.addFile(ReceivedFile(deviceId: iphone.id, deviceName: iphone.name, url: photoURL, size: 1_450_000, sourceId: nil, clip: false))
+        let link = ReceivedItem(id: newId(), deviceId: iphone.id, deviceName: iphone.name, kind: "link", text: nil, url: "https://alazy.app/send/", received: Date())
         model.addText(link, arrived: false)
-        let note = fixture.service.history.add(iphone, kind: "text", text: "Meet at the east entrance at 6. Bring the tickets.",
-                                               url: nil, now: Date())
+        let note = ReceivedItem(id: newId(), deviceId: iphone.id, deviceName: iphone.name, kind: "text",
+                                text: "Meet at the east entrance at 6. Bring the tickets.", url: nil, received: Date())
         model.addText(note, arrived: false)
         model.sendText("Notes from the call are in the shared folder.")
         let report = work.appendingPathComponent("Quarterly report.pdf")

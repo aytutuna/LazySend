@@ -1,6 +1,7 @@
 import Foundation
-import UniformTypeIdentifiers
+import LazyLinkFfi
 import LazySendKit
+import UniformTypeIdentifiers
 
 /// The secret a host gave this computer is in the Keychain no longer, or the Keychain will not give it up. The host
 /// stays listed; connecting to it again replaces the secret.
@@ -33,29 +34,31 @@ enum ResumeError: Error, LocalizedError {
 }
 
 /// This computer as a guest of other computers: pairing with them, sending to them, and taking what they queue
-/// while the app runs. A host that does not answer is tried again quietly, a little later each time; one that no
+/// while the app runs, all through the link core. A host that does not answer is tried again quietly, a little later each time; one that no
 /// longer knows this computer is dropped. The callbacks are raised on whatever thread saw the event.
 public final class GuestService: @unchecked Sendable {
     public static let maxHosts = 16
-    static let chunkBytes = 4 * 1024 * 1024
 
     public let hosts: PcStore
     public let connector: PcConnector
+    let link: GuestLink
     let history: ReceivedHistory
     let settings: SendSettings
     let pending: PendingSends
     let gallery: GalleryIndex
+    private let platform = LinkPlatform()
     private let guestName: String
     private let appVersion: String
     private let firstRetry: TimeInterval
     private let lastRetry: TimeInterval
     private let lock = NSLock()
     private var watchers: [String: Task<Void, Never>] = [:]
-    private var collectors: [String: OutboxCollector] = [:]
+    private var collectors: [String: PcCollector] = [:]
     private var receivers: [String: GuestReceiver] = [:]
     private var reachable = Set<String>()
     private var running = false
     private var ending = false
+    private var storageReported = false
 
     /// The list of hosts or which of them answer changed.
     public var onChange: (() -> Void)?
@@ -72,6 +75,7 @@ public final class GuestService: @unchecked Sendable {
                 guestName: String, appVersion: String, firstRetry: TimeInterval = 5, lastRetry: TimeInterval = 60) {
         self.hosts = hosts
         self.connector = connector
+        link = GuestLink(store: hosts, connector: connector)
         self.history = history
         self.settings = settings
         self.pending = pending
@@ -120,18 +124,20 @@ public final class GuestService: @unchecked Sendable {
         running = false
         ending = true
         let tasks = Array(watchers.values)
+        let held = Array(collectors.values)
         watchers = [:]
         lock.unlock()
         tasks.forEach { $0.cancel() }
+        held.forEach { $0.cancel() }
     }
 
     /// Pairs with the computer in a pairing link (scanned from its screen or pasted). The link carries the
     /// certificate's fingerprint, so the connection is pinned from the start. The host's user is asked to allow it.
-    public func pair(_ code: PairingCode) async throws -> PairedPc {
+    public func pair(_ code: LazySendKit.PairingCode) async throws -> PairedPc {
         try checkRoom(for: code.desktopId)
         pauseWatching(code.desktopId)
         defer { resumeWatching(code.desktopId) }
-        let pc = try await Pairing.pair(code, phoneName: guestName, appVersion: appVersion, platform: "mac", connector: connector, store: hosts)
+        let pc = try await Pairing.pair(code, phoneName: guestName, appVersion: appVersion, platform: "mac", store: hosts)
         paired(pc)
         return pc
     }
@@ -139,12 +145,12 @@ public final class GuestService: @unchecked Sendable {
     /// Pairs with a computer found on the network by the code its screen shows. `confirm` gets the six digits that
     /// agree with the host's screen only when the certificate is the host's own; the code is not sent unless it
     /// answers yes.
-    public func pair(host: NearbyHost, code: String, confirm: (String) async -> Bool) async throws -> PairedPc {
+    public func pair(host: NearbyHost, code: String, confirm: @escaping @Sendable (String) async -> Bool) async throws -> PairedPc {
         try checkRoom(for: host.id)
         pauseWatching(host.id)
         defer { resumeWatching(host.id) }
         let pc = try await Pairing.pair(code: code, with: host, phoneName: guestName, appVersion: appVersion, platform: "mac",
-                                        confirm: confirm, connector: connector, store: hosts)
+                                        confirm: confirm, store: hosts)
         paired(pc)
         return pc
     }
@@ -172,6 +178,7 @@ public final class GuestService: @unchecked Sendable {
     private func paired(_ pc: PairedPc) {
         lock.lock()
         let old = watchers.removeValue(forKey: pc.id)
+        collectors[pc.id]?.cancel()
         collectors[pc.id] = nil
         receivers[pc.id] = nil
         lock.unlock()
@@ -183,9 +190,7 @@ public final class GuestService: @unchecked Sendable {
     /// Tells the host to forget this computer (when it answers) and drops it here either way.
     public func forget(_ id: String) async {
         guard let pc = hosts.get(id) else { return }
-        if let reached = await connector.connect(pc, search: false).reached {
-            try? await reached.client.forgetSelf()
-        }
+        await link.forget(pc)
         removeLocally(id)
     }
 
@@ -194,6 +199,7 @@ public final class GuestService: @unchecked Sendable {
         pending.removeHost(id)
         gallery.clear(id)
         lock.lock()
+        collectors[id]?.cancel()
         collectors[id] = nil
         let receiver = receivers.removeValue(forKey: id)
         reachable.remove(id)
@@ -201,8 +207,6 @@ public final class GuestService: @unchecked Sendable {
         lock.unlock()
         task?.cancel()
         receiver?.discardParts()
-        let connector = self.connector
-        Task { await connector.forget(id) }
         onChange?()
     }
 
@@ -214,24 +218,16 @@ public final class GuestService: @unchecked Sendable {
         onForgotten?(pc.name)
     }
 
-    /// A text or a link (what `ItemRequest.note` made of it).
+    /// A text or a link (what `ItemRequest.note` made of it). The core retries a send that did not get through with the same id, so one whose
+    /// answer was lost is not stored twice.
     public func send(_ note: ItemRequest, to id: String) async throws {
-        // One id for every try, so a post whose answer was lost is not stored twice.
-        var note = note
-        if note.sendId == nil { note.sendId = newSendId() }
-        var failures = 0
-        while true {
-            let secret = hosts.secret(for: id)
-            do {
-                _ = try await client(for: id, search: failures == 0).postItem(note)
-                return
-            } catch let error as LinkError where error.isTransient && failures < Uploader.retryDelays.count {
-                try await Task.sleep(nanoseconds: UInt64(Uploader.retryDelays[failures] * 1_000_000_000))
-                failures += 1
-            } catch let error as LinkError where error.status == 401 {
-                lost(id, using: secret)
-                throw error
-            }
+        let pc = try host(id)
+        let secret = hosts.secret(for: id)
+        do {
+            try await link.send(note, to: pc)
+        } catch let error as LazySendKit.LinkError where error.status == 401 {
+            lost(id, using: secret)
+            throw error
         }
     }
 
@@ -240,16 +236,12 @@ public final class GuestService: @unchecked Sendable {
     public func sendFile(at url: URL, to id: String, bookmark: Data? = nil, clip: Bool? = nil,
                          onProgress: @escaping @Sendable (Int64) -> Void = { _ in }) async throws {
         let sendId = newSendId()
-        let (request, modified) = try await Task.detached { () throws -> (ItemRequest, Date?) in
-            let values = try? url.resourceValues(forKeys: [.contentTypeKey, .contentModificationDateKey])
-            let request = try ItemRequest.file(at: url, name: url.lastPathComponent, mime: values?.contentType?.preferredMIMEType,
-                                               modified: values?.contentModificationDate, sendId: sendId, clip: clip)
-            return (request, values?.contentModificationDate)
-        }.value
-        let send = PendingSend(hostId: id, sendId: sendId, path: url.standardizedFileURL.path, size: request.size ?? 0,
-                               modified: PendingSend.seconds(modified ?? Date(timeIntervalSince1970: 0)), sha256: request.sha256 ?? "",
+        let values = try? url.resourceValues(forKeys: [.contentTypeKey, .contentModificationDateKey, .fileSizeKey])
+        let send = PendingSend(hostId: id, sendId: sendId, path: url.standardizedFileURL.path, size: Int64(values?.fileSize ?? 0),
+                               modified: PendingSend.seconds(values?.contentModificationDate ?? Date(timeIntervalSince1970: 0)), sha256: "",
                                bookmark: bookmark)
-        try await sendPending(send, url: url, request: request, onProgress: onProgress)
+        try await sendPending(send, url: url, mime: values?.contentType?.preferredMIMEType, modified: values?.contentModificationDate,
+                              clip: clip, onProgress: onProgress)
     }
 
     private func waitForHost(_ hostId: String) async throws {
@@ -278,25 +270,19 @@ public final class GuestService: @unchecked Sendable {
             pending.remove(send.sendId)
             throw ResumeError.changed(url.lastPathComponent)
         }
-        let request = ItemRequest(kind: "file", name: url.lastPathComponent, size: send.size, mime: values?.contentType?.preferredMIMEType,
-                                  modified: ISO8601DateFormatter().string(from: modified), sha256: send.sha256, sendId: send.sendId)
-        try await sendPending(send, url: url, request: request, onProgress: onProgress)
+        try await sendPending(send, url: url, mime: values?.contentType?.preferredMIMEType, modified: modified, clip: nil, onProgress: onProgress)
     }
 
     // A send that did not finish leaves no entry, unless the app is ending: then the next run carries on.
-    private func sendPending(_ send: PendingSend, url: URL, request: ItemRequest, onProgress: @escaping @Sendable (Int64) -> Void) async throws {
-        pending.add(send)
+    private func sendPending(_ send: PendingSend, url: URL, mime: String?, modified: Date?, clip: Bool?,
+                             onProgress: @escaping @Sendable (Int64) -> Void) async throws {
         let id = send.hostId
+        let pc = try host(id)
+        pending.add(send)
         let secret = hosts.secret(for: id)
-        var first = true
-        let uploader = Uploader(chunkBytes: GuestService.chunkBytes) { [self] () async throws -> UploadAPI in
-            let search = first
-            first = false
-            return try await client(for: id, search: search)
-        }
         do {
-            _ = try await uploader.send(request, source: FileDataSource(url: url), onProgress: onProgress)
-        } catch let error as LinkError where error.status == 401 {
+            try await link.sendFile(at: url, mime: mime, modified: modified, sendId: send.sendId, clip: clip, to: pc, onProgress: onProgress)
+        } catch let error as LazySendKit.LinkError where error.status == 401 {
             settle(send)
             lost(id, using: secret)
             throw error
@@ -314,21 +300,13 @@ public final class GuestService: @unchecked Sendable {
         if !keep { pending.remove(send.sendId) }
     }
 
-    /// A client for the host, or the reason there is none: a 401 when it dropped this computer, a network error otherwise.
-    private func client(for id: String, search: Bool) async throws -> LinkClient {
+    /// The host, or the reason there is none: a 401 when it dropped this computer, a missing key otherwise.
+    private func host(_ id: String) throws -> PairedPc {
         guard let pc = hosts.get(id) else {
-            throw LinkError.refused(status: 401, code: "unauthorized", message: "This computer is not paired any more.", offset: nil)
+            throw LazySendKit.LinkError.refused(status: 401, code: "unauthorized", message: "This computer is not paired any more.", offset: nil)
         }
-        guard hosts.secret(for: id) != nil else {
-            throw HostKeyUnreadable(hostName: pc.name)
-        }
-        switch await connector.connect(pc, search: search) {
-        case .reached(let reached): return reached.client
-        case .forgotten:
-            throw LinkError.refused(status: 401, code: "unauthorized", message: "\(pc.name) no longer recognizes this computer.", offset: nil)
-        case .unreachable:
-            throw LinkError.network("Could not reach \(pc.name). Both computers need to be on the same network.")
-        }
+        guard hosts.secret(for: id) != nil else { throw HostKeyUnreadable(hostName: pc.name) }
+        return pc
     }
 
     private func watch(_ id: String) {
@@ -338,14 +316,19 @@ public final class GuestService: @unchecked Sendable {
         watchers[id] = Task { [weak self] in await self?.watchLoop(id) }
     }
 
-    private func collector(for id: String) -> (OutboxCollector, GuestReceiver) {
+    private func collector(for pc: PairedPc) throws -> (PcCollector, GuestReceiver) {
         lock.lock()
-        defer { lock.unlock() }
-        if let existing = collectors[id], let receiver = receivers[id] { return (existing, receiver) }
-        let receiver = GuestReceiver(hostId: id, guest: self)
-        let made = OutboxCollector(handler: receiver)
-        collectors[id] = made
-        receivers[id] = receiver
+        if let existing = collectors[pc.id], existing.isCurrent, let receiver = receivers[pc.id] {
+            lock.unlock()
+            return (existing, receiver)
+        }
+        lock.unlock()
+        let made = try PcCollector(pc: pc, store: hosts, root: settings.receiveRoot, indexDirectory: settings.paths.guestIndexDirectory, platform: platform)
+        let receiver = GuestReceiver(hostId: pc.id, guest: self)
+        lock.lock()
+        collectors[pc.id] = made
+        receivers[pc.id] = receiver
+        lock.unlock()
         return (made, receiver)
     }
 
@@ -354,6 +337,17 @@ public final class GuestService: @unchecked Sendable {
         let changed = value ? reachable.insert(id).inserted : reachable.remove(id) != nil
         lock.unlock()
         if changed { onChange?() }
+    }
+
+    // Said once until storage works again, as the item is asked for every few seconds.
+    private func reportStorage(_ pc: PairedPc, _ error: LazySendKit.LinkError) {
+        lock.lock()
+        let first = !storageReported
+        storageReported = true
+        lock.unlock()
+        if first {
+            onFailed?("Files from \(pc.name) cannot be saved in the receive folder (\(error.localizedDescription)). They stay queued there until it works.")
+        }
     }
 
     /// Keeps the host's outbox open. Whatever goes wrong it tries again later; only a host that dropped this
@@ -367,27 +361,31 @@ public final class GuestService: @unchecked Sendable {
             case .forgotten:
                 lost(id, using: secret)
                 return
-            case .reached(let reached):
+            case .reached:
                 retry = firstRetry
                 setReachable(id, true)
                 do {
-                    let (outbox, receiver) = collector(for: id)
-                    if let waiting = try? await reached.client.outbox(wait: 0), !waiting.more {
-                        receiver.removeStaleParts(keeping: Set(waiting.items.map(\.id)))
-                    }
+                    let (collector, receiver) = try self.collector(for: pc)
+                    receiver.removeStaleParts()
                     while true {
                         let asked = Date()
-                        let taken = try await outbox.collect(api: reached.client, wait: LinkProtocol.maxOutboxWait)
+                        receiver.startedAsking()
+                        let more = try await collector.collect(wait: LinkProtocol.maxOutboxWait, sink: receiver)
+                        lock.lock()
+                        storageReported = false
+                        lock.unlock()
                         // A host that answers a long poll at once with nothing is not waiting; do not spin on it.
-                        if taken == 0 && Date().timeIntervalSince(asked) < 1 { try await Task.sleep(nanoseconds: 1_000_000_000) }
+                        if !more && Date().timeIntervalSince(asked) < 1 { try await Task.sleep(nanoseconds: 1_000_000_000) }
                     }
                 } catch is CancellationError {
                     return
-                } catch {
-                    if (error as? LinkError)?.status == 401 {
+                } catch let error as LazySendKit.LinkError {
+                    if error.status == 401 {
                         lost(id, using: secret)
                         return
                     }
+                    if error.code == "diskFull" || error.code == "folderUnusable" { reportStorage(pc, error) }
+                } catch {
                 }
             case .unreachable:
                 break

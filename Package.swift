@@ -22,7 +22,15 @@ let package = Package(
         .package(path: "Vendor/onnxruntime"),
     ],
     targets: [
-        .target(name: "LazySendKit", path: "Sources/LazySendKit"),
+        // The Rust link core: scripts/rust_link_apple.sh builds the XCFramework and its Swift bindings into .scratch/rust-link-apple.
+        .binaryTarget(name: "lazy_link_ffiFFI", path: ".scratch/rust-link-apple/LazyLinkFfi.xcframework"),
+        .target(
+            name: "LazyLinkFfi",
+            dependencies: ["lazy_link_ffiFFI"],
+            path: ".scratch/rust-link-apple/Swift",
+            linkerSettings: [.linkedFramework("Security"), .linkedFramework("CoreFoundation"), .linkedLibrary("iconv")]
+        ),
+        .target(name: "LazySendKit", dependencies: ["LazyLinkFfi"], path: "Sources/LazySendKit"),
         .target(name: "LazySendScan", path: "Sources/LazySendScan"),
         .target(
             name: "LazySendScanModel",
@@ -32,7 +40,7 @@ let package = Package(
             resources: [.copy("Models")]
         ),
         .target(name: "LazySendIOS", dependencies: ["LazySendKit", "LazySendServer", "LazySendScan", "LazySendScanModel"], path: "Sources/LazySendIOS"),
-        .target(name: "LazySendServer", dependencies: ["LazySendKit"], path: "Sources/LazySendServer"),
+        .target(name: "LazySendServer", dependencies: ["LazySendKit", "LazyLinkFfi"], path: "Sources/LazySendServer"),
         .target(name: "LazySendMac", dependencies: ["LazySendKit", "LazySendServer"], path: "Sources/LazySendMac"),
         .testTarget(
             name: "LazySendKitTests",

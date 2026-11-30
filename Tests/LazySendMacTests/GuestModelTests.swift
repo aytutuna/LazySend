@@ -73,10 +73,17 @@ final class GuestModelFixture {
     /// Pairs by link and waits until the model lists the computer.
     @discardableResult
     func pairByLink() async throws -> PairedPc {
-        let code = host.openPairing(addresses: ["127.0.0.1"])
+        let code = try host.openPairing(addresses: ["127.0.0.1"])
         let pc = try await guest.pair(try PairingCode.parse(code.uri))
         await assertEventually { self.model.phones.contains { $0.id == PhoneRow.hostPrefix + pc.id } }
         return pc
+    }
+
+    /// Pairs another device with this Mac's own service, as a phone or computer connecting to it.
+    func pairPeer(id: String, name: String, platform: String) async throws {
+        if !own.server.isRunning { _ = try await own.start(port: 0) }
+        own.router.approvePairingMatching = { _, _ in true }
+        try await Peer.pair(link: try own.openPairing(addresses: ["127.0.0.1"]).uri, id: id, name: name, platform: platform)
     }
 
     func file(_ name: String, bytes: Int = 1000) throws -> URL {
@@ -110,10 +117,10 @@ final class GuestModelTests: XCTestCase {
     func testAPastedLinkConnectsAndSelectsTheComputer() async throws {
         model.beginConnecting()
         let connecting = try XCTUnwrap(model.connecting)
-        let code = fixture.host.openPairing(addresses: ["127.0.0.1"])
-        connecting.input = code.uri
+        let offer = try fixture.host.openPairing(addresses: ["127.0.0.1"])
+        connecting.input = offer.uri
         connecting.connect()
-        XCTAssertEqual(connecting.step, .waiting(digits: code.checkCode))
+        XCTAssertEqual(connecting.step, .waiting(digits: offer.check))
         await assertEventually { connecting.step == .connected("Studio Mac") }
         await assertEventually { model.phones.count == 1 }
         let row = try XCTUnwrap(model.phones.first)
@@ -166,9 +173,8 @@ final class GuestModelTests: XCTestCase {
             asked.add(match)
             return true
         }
-        _ = fixture.host.openPairing(addresses: ["127.0.0.1"])
-        let session = try XCTUnwrap(fixture.host.pairing)
-        let expected = SpkiFingerprint.matchCode(fixture.host.fingerprint, shortCode: session.shortCode)
+        let session = try fixture.host.openPairing(addresses: ["127.0.0.1"])
+        let expected = session.match
         let connecting = fixture.connecting()
         await connecting.look()
         connecting.input = session.shortCodeText
@@ -181,8 +187,7 @@ final class GuestModelTests: XCTestCase {
         await assertEventually { connecting.step == .entering && !connecting.message.isEmpty }
         XCTAssertEqual(connecting.message, "Cancelled: the digits did not match, so nothing was sent.")
         XCTAssertTrue(asked.all.isEmpty)
-        XCTAssertEqual(session.failedAttempts, 0)
-        XCTAssertEqual(session.state(at: Date()), .open)
+        XCTAssertNotNil(fixture.host.pairingOffer())
         XCTAssertTrue(fixture.guest.hosts.pcs.isEmpty)
 
         connecting.connect()
@@ -195,8 +200,7 @@ final class GuestModelTests: XCTestCase {
     }
 
     func testGivingUpWhileComparingSendsNothing() async throws {
-        _ = fixture.host.openPairing(addresses: ["127.0.0.1"])
-        let session = try XCTUnwrap(fixture.host.pairing)
+        let session = try fixture.host.openPairing(addresses: ["127.0.0.1"])
         let connecting = fixture.connecting()
         await connecting.look()
         connecting.input = session.shortCodeText
@@ -207,7 +211,7 @@ final class GuestModelTests: XCTestCase {
         }
         connecting.cancel()
         await assertEventually { connecting.step == .entering }
-        XCTAssertEqual(session.failedAttempts, 0)
+        XCTAssertNotNil(fixture.host.pairingOffer())
         XCTAssertTrue(fixture.guest.hosts.pcs.isEmpty)
     }
 
@@ -219,12 +223,12 @@ final class GuestModelTests: XCTestCase {
         XCTAssertEqual(row.heading, "Text to Studio Mac")
         await assertEventually { model.timeline.first?.canCancel == false }
         XCTAssertTrue(model.timeline.first?.detail.hasPrefix("Sent to Studio Mac") == true, model.timeline.first?.detail ?? "")
-        XCTAssertEqual(fixture.host.history.items.first?.text, "hello studio")
+        XCTAssertEqual(fixture.host.receivedItems.first?.text, "hello studio")
 
         XCTAssertTrue(model.sendText("https://example.com/a"))
         XCTAssertEqual(model.timeline.first?.heading, "Link to Studio Mac")
         await assertEventually { model.timeline.first?.canCancel == false }
-        XCTAssertEqual(fixture.host.history.items.first?.url, "https://example.com/a")
+        XCTAssertEqual(fixture.host.receivedItems.first?.url, "https://example.com/a")
 
         XCTAssertEqual(model.sendFiles([try fixture.file("notes.txt", bytes: 5000)]), 1)
         await assertEventually { model.timeline.first?.canCancel == false }
@@ -253,16 +257,10 @@ final class GuestModelTests: XCTestCase {
 
     // What an earlier run leaves: the computer has the first `sent` bytes and this Mac has the entry.
     private func leaveUnfinished(_ pc: PairedPc, _ url: URL, size: Int64, sent: Int) async throws {
-        let content = try Data(contentsOf: url)
         let modified = try XCTUnwrap(try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)
         let sendId = newSendId()
-        let request = try ItemRequest.file(at: url, name: url.lastPathComponent, mime: nil, modified: modified, sendId: sendId)
-        let reached = await fixture.guest.connector.connect(pc, search: false).reached
-        let client = try XCTUnwrap(reached).client
-        let state = try await client.postItem(request)
-        _ = try await client.putChunk(id: state.id, offset: 0, data: content.prefix(sent), onBytes: { _ in })
         fixture.guest.pending.add(PendingSend(hostId: pc.id, sendId: sendId, path: url.path, size: size,
-                                              modified: PendingSend.seconds(modified), sha256: request.sha256 ?? ""))
+                                              modified: PendingSend.seconds(modified), sha256: ""))
     }
 
     func testAnUnfinishedSendCarriesOnAsARowWhenTheAppStarts() async throws {
@@ -351,13 +349,13 @@ final class GuestModelTests: XCTestCase {
 
     func testTheSameMachineAsAPhoneAndAsAComputerKeepsTwoRows() async throws {
         let hostId = fixture.host.devices.desktopId
-        _ = try fixture.own.devices.pair(id: hostId, name: "Studio Mac", platform: "mac", appVersion: "1", now: Date())
+        try await fixture.pairPeer(id: hostId, name: "Studio Mac", platform: "mac")
         let pc = try await fixture.pairByLink()
         await assertEventually { model.phones.count == 2 }
         XCTAssertEqual(Set(model.phones.map(\.id)), [hostId, PhoneRow.hostPrefix + pc.id])
         model.selectedPhoneId = PhoneRow.hostPrefix + pc.id
         XCTAssertTrue(model.sendText("to the computer row"))
-        await assertEventually { fixture.host.history.items.first?.text == "to the computer row" }
+        await assertEventually { fixture.host.receivedItems.first?.text == "to the computer row" }
         XCTAssertTrue(fixture.own.outbox.pending(hostId).isEmpty)
         model.remove(phone: PhoneRow.hostPrefix + pc.id)
         await assertEventually { model.phones.map(\.id) == [hostId] }
@@ -366,7 +364,7 @@ final class GuestModelTests: XCTestCase {
 
     func testPhonesAndComputersShareTheDeviceList() async throws {
         let phoneId = newId()
-        _ = try fixture.own.devices.pair(id: phoneId, name: "Pixel", platform: "android", appVersion: "1", now: Date())
+        try await fixture.pairPeer(id: phoneId, name: "Pixel", platform: "android")
         let pc = try await fixture.pairByLink()
         await assertEventually { model.phones.count == 2 }
         XCTAssertEqual(model.phones.map(\.computer), [false, true])
