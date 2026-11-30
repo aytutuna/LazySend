@@ -79,4 +79,16 @@ class PhotoFormatTest {
         assertTrue(big >= 2)
         assertTrue((12000L / big) * (9000L / big) <= 40_000_000L)
     }
+
+    @Test
+    fun theHeadOfAStreamIsReadWhateverSizeTheReadsComeInAndStopsAtTheEnd() {
+        val data = ByteArray(100_000) { it.toByte() }
+        val slow = object : java.io.InputStream() {
+            private val inner = data.inputStream()
+            override fun read() = inner.read()
+            override fun read(b: ByteArray, off: Int, len: Int) = inner.read(b, off, minOf(len, 1000))
+        }
+        assertEquals(64 * 1024, slow.readHead(64 * 1024).size)
+        assertEquals(10, ByteArray(10).inputStream().readHead(64 * 1024).size)
+    }
 }

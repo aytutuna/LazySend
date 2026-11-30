@@ -92,6 +92,18 @@ fun preparedForSend(context: Context, uri: Uri, format: PhotoFormat): Uri {
     return FileProvider.getUriForFile(context, "${context.packageName}.files", file)
 }
 
+/** Up to [limit] bytes from the start of the stream; InputStream.readNBytes(int) needs Android 13. */
+internal fun java.io.InputStream.readHead(limit: Int): ByteArray {
+    val buffer = ByteArray(limit)
+    var filled = 0
+    while (filled < limit) {
+        val n = read(buffer, filled, limit - filled)
+        if (n < 0) break
+        filled += n
+    }
+    return buffer.copyOf(filled)
+}
+
 /**
  * Writes [source] as [format] into a folder of its own under [parent], upright, and returns it. Null when the picture cannot be
  * converted, for any reason a huge or odd picture can fail (memory included), so the caller sends the original.
@@ -99,7 +111,7 @@ fun preparedForSend(context: Context, uri: Uri, format: PhotoFormat): Uri {
 fun convertPhoto(context: Context, source: Uri, name: String, mime: String?, format: PhotoFormat, parent: File): File? {
     var folder: File? = null
     return try {
-        val head = context.contentResolver.openInputStream(source)?.use { it.readNBytes(64 * 1024) } ?: return null
+        val head = context.contentResolver.openInputStream(source)?.use { it.readHead(64 * 1024) } ?: return null
         if (isAnimated(mime, head) || (format == PhotoFormat.Jpeg && hasAlpha(mime, head))) return null
         val bitmap = decode(context, source) ?: return null
         folder = File(parent, UUID.randomUUID().toString()).also { it.mkdirs() }
