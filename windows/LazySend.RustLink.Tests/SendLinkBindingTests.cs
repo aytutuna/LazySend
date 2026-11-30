@@ -13,7 +13,7 @@ public class SendLinkBindingTests
         public ulong FreeBytes(string path) => ulong.MaxValue;
         public int LocalOffsetSeconds(long atMs) => 0;
         public string[] Addresses() => ["127.0.0.1"];
-        public bool AllowPeer(string address) => true;
+        public bool AllowPeer(string address, string local) => true;
     }
 
     private sealed class Events : SendHostEvents

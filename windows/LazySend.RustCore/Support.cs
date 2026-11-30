@@ -37,7 +37,8 @@ internal sealed class WindowsPlatform : SendPlatform
 
     public string[] Addresses() => [.. LocalNetworks.PairingAddresses()];
 
-    public bool AllowPeer(string address)
+    // The Windows host serves on every interface it has, so only the peer is checked; the local address is for apps that listen on one kind of link.
+    public bool AllowPeer(string address, string local)
     {
         int zone = address.IndexOf('%');
         return IPAddress.TryParse(zone < 0 ? address : address[..zone], out var remote) && LocalNetworks.IsAllowedPeer(remote);

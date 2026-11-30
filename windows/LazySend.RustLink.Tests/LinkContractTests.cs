@@ -16,7 +16,7 @@ internal sealed class Rig : IAsyncDisposable
         public ulong FreeBytes(string path) => (ulong)rig.FreeBytes;
         public int LocalOffsetSeconds(long atMs) => 0;
         public string[] Addresses() => ["127.0.0.1"];
-        public bool AllowPeer(string address) => true;
+        public bool AllowPeer(string address, string local) => true;
     }
 
     private static readonly Lazy<X509Certificate2> Certificate = new(() => SelfSignedCertificate.Create("test"));

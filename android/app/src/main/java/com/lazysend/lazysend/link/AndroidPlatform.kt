@@ -16,8 +16,9 @@ class AndroidPlatform(private val networks: HostNetworks, private val freeBytes:
 
     override fun addresses(): List<String> = networks.pairingAddresses()
 
-    override fun allowPeer(address: String): Boolean = try {
-        networks.allowsPeer(InetAddress.getByName(address.substringBefore('%')))
+    // A connection is served when it came in on an interface this phone hosts on (not mobile data, a VPN or Tailscale) and from a local peer.
+    override fun allowPeer(address: String, local: String): Boolean = try {
+        networks.allowsLocal(InetAddress.getByName(local.substringBefore('%'))) && networks.allowsPeer(InetAddress.getByName(address.substringBefore('%')))
     } catch (e: java.net.UnknownHostException) {
         false
     }

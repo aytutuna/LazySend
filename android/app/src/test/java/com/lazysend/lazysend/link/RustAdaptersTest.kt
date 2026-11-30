@@ -3,10 +3,12 @@ package com.lazysend.lazysend.link
 import com.lazysend.lazysend.data.Pc
 import com.lazysend.lazysend.data.PcStore
 import com.lazysend.lazysend.host.HostNetworks
+import com.lazysend.lazysend.host.HostSubnet
 import com.lazysend.lazysend.host.KeystoreSigner
 import com.lazysend.lazysend.transfer.PcLinks
 import java.io.File
 import java.io.IOException
+import java.net.InetAddress
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
@@ -45,15 +47,28 @@ class RustAdaptersTest {
         assertEquals(0uL, AndroidPlatform(HostNetworks({ emptyList() })) { -5L }.freeBytes("/any"))
     }
 
+    private val wifi = HostSubnet("wlan0", InetAddress.getByName("192.168.1.20"), 24)
+    private val mobile = InetAddress.getByName("10.64.3.9")
+    private val tailscale = InetAddress.getByName("100.101.102.103")
+
     @Test
     fun onlyPeersOnTheLocalNetworksAreAllowed() {
-        val platform = AndroidPlatform(HostNetworks({ emptyList() })) { 0 }
-        assertTrue(platform.allowPeer("192.168.1.5"))
-        assertTrue(platform.allowPeer("10.0.0.2"))
-        assertTrue(platform.allowPeer("fe80::1%wlan0"))
-        assertTrue(platform.allowPeer("::ffff:192.168.1.5"))
-        assertFalse(platform.allowPeer("8.8.8.8"))
-        assertFalse(platform.allowPeer("2001:db8::1"))
+        val platform = AndroidPlatform(HostNetworks({ listOf(wifi) })) { 0 }
+        assertTrue(platform.allowPeer("192.168.1.5", "192.168.1.20"))
+        assertTrue(platform.allowPeer("10.0.0.2", "192.168.1.20"))
+        assertTrue(platform.allowPeer("fe80::1%wlan0", "192.168.1.20"))
+        assertTrue(platform.allowPeer("::ffff:192.168.1.5", "192.168.1.20"))
+        assertFalse(platform.allowPeer("8.8.8.8", "192.168.1.20"))
+        assertFalse(platform.allowPeer("2001:db8::1", "192.168.1.20"))
+    }
+
+    @Test
+    fun aConnectionThatCameInOnMobileDataOrAVpnIsRefusedWhateverThePeer() {
+        val platform = AndroidPlatform(HostNetworks({ listOf(wifi) })) { 0 }
+        assertFalse(platform.allowPeer("192.168.1.5", mobile.hostAddress!!))
+        assertFalse(platform.allowPeer("100.64.0.7", tailscale.hostAddress!!))
+        assertFalse(platform.allowPeer("10.0.0.2", "10.64.3.9"))
+        assertTrue(platform.allowPeer("127.0.0.1", "127.0.0.1"))
     }
 
     @Test

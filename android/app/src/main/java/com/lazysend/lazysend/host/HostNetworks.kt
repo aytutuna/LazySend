@@ -24,7 +24,8 @@ data class HostSubnet(val name: String, val address: InetAddress, val prefix: In
 }
 
 /**
- * Where the host listens and whom it answers. A phone hosts on Wi-Fi, Ethernet, USB tethering and hotspot interfaces only,
+ * Where the host listens and whom it answers. The core listens on every interface and asks AndroidPlatform.allowPeer for each
+ * connection with the peer's address and the local one it arrived on, which end up in [allowsPeer] and [allowsLocal]. A phone hosts on Wi-Fi, Ethernet, USB tethering and hotspot interfaces only,
  * never on the mobile network (rmnet, ccmni and the like), and answers peers from private, link-local and unique-local
  * ranges or from the subnet of one of those interfaces. Read again at most every few seconds because every connection asks.
  */

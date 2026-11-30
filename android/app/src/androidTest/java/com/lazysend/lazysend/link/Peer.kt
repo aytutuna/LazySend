@@ -21,7 +21,7 @@ object Loopback : SendPlatform {
     override fun freeBytes(path: String): ULong = ULong.MAX_VALUE
     override fun localOffsetSeconds(atMs: Long): Int = 0
     override fun addresses(): List<String> = listOf("127.0.0.1")
-    override fun allowPeer(address: String): Boolean = true
+    override fun allowPeer(address: String, local: String): Boolean = true
 }
 
 /** What a host of the test saw arrive; it lets every guest pair. */
