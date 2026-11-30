@@ -39,6 +39,8 @@ import kotlinx.coroutines.withContext
 import uniffi.lazy_link_ffi.SendDevice
 import uniffi.lazy_link_ffi.SendFailure
 import uniffi.lazy_link_ffi.SendHost
+import uniffi.lazy_link_ffi.SendHostInterface
+import uniffi.lazy_link_ffi.SendPlatform
 import uniffi.lazy_link_ffi.SendHostEvents
 import uniffi.lazy_link_ffi.SendHostSettings
 import uniffi.lazy_link_ffi.SendReceivedFile
@@ -55,6 +57,11 @@ data class ReceiveState(
     val pairing: PairingInfo? = null,
     val error: String? = null,
 )
+
+/** Opens the core's host for a key; the core itself, or another in a test. */
+fun interface HostOpener {
+    suspend fun open(key: HostIdentity, settings: SendHostSettings, platform: SendPlatform, events: SendHostEvents): SendHostInterface
+}
 
 /** A pairing code is good for this long, as the core counts it. */
 const val PAIRING_LIFETIME_MS = 5 * 60 * 1000L
@@ -84,6 +91,7 @@ class HostController(
     openAsset: (Asset) -> InputStream = { throw java.io.IOException("No library.") },
     private val onClip: (ClipContent, String) -> Unit = { _, _ -> },
     private val discard: (String) -> Unit = {},
+    private val opener: HostOpener = HostOpener { key, settings, platform, events -> SendHost.open(settings, key.sendIdentity(), platform, events) },
 ) {
     private val shown = MutableStateFlow(ReceiveState())
     private val rustDir = File(root, "rust")
@@ -101,7 +109,7 @@ class HostController(
     private var supervisor: Job? = null
 
     @Volatile
-    private var host: SendHost? = null
+    private var host: SendHostInterface? = null
 
     @Volatile
     private var key: HostIdentity? = null
@@ -162,15 +170,18 @@ class HostController(
     private fun pairingOver(): Boolean = clock() >= pairingExpires || host?.currentPairing(networks.pairingAddresses()) == null
 
     // The core opens once; it reads its files and checks the key, and does not listen until start().
-    private suspend fun openCore(): SendHost = opening.withLock {
+    private suspend fun openCore(): SendHostInterface = opening.withLock {
         host?.let { return it }
         val key = identity().also { this.key = it }
-        val opened = SendHost.open(SendHostSettings(rustDir.path, staging.path, hostName()), key.sendIdentity(), platform, Events())
+        val opened = opener.open(key, SendHostSettings(rustDir.path, staging.path, hostName()), platform, Events())
         // A key that changed (a restore on another phone, where the Keystore key did not come along) is no key any guest pinned.
         val fingerprint = hex(key.fingerprint)
         val kept = runCatching { fingerprintFile.readText().trim() }.getOrNull()
-        if (kept != fingerprint) {
+        // No fingerprint kept is a first run, which has no guests to unpair.
+        if (kept != null && kept != fingerprint) {
             opened.devices().forEach { opened.removeDevice(it.id) }
+        }
+        if (kept != fingerprint) {
             fingerprintFile.writeAtomically(fingerprint)
         }
         outbox.attach(opened)
@@ -308,7 +319,7 @@ class HostController(
     }
 
     // Listens until the run is cancelled; the core keeps serving by itself, so this announces it and keeps the screen and the queue up to date.
-    private suspend fun serve(core: SendHost, port: Int) {
+    private suspend fun serve(core: SendHostInterface, port: Int) {
         try {
             advertiser?.register(port, core.hostId(), hostName())
             shown.value = ReceiveState(running = true, port = port)
@@ -330,7 +341,7 @@ class HostController(
 
     private var ticks = 0
 
-    private fun tick(core: SendHost) {
+    private fun tick(core: SendHostInterface) {
         outbox.poll()
         // What the media store would not take, for want of room, is tried again now and then.
         if (ticks % 30 == 29) placer.sweep()

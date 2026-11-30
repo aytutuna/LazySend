@@ -9,9 +9,13 @@ import uniffi.lazy_link_ffi.SendOutboxItem
 import uniffi.lazy_link_ffi.SendPairingOffer
 
 /** The queue of the Rust host in memory: what the outbox and the feed ask of it, and a guest that acknowledges. */
-class FakeHost(vararg guests: String) : SendHostInterface {
+open class FakeHost(vararg guests: String) : SendHostInterface {
     private val items = ArrayList<SendOutboxItem>()
-    private val known = guests.map { SendDevice(it, "Guest $it", "windows", "1.0", 1, 1) }
+    val known = guests.map { SendDevice(it, "Guest $it", "windows", "1.0", 1, 1) }.toMutableList()
+    var offer: SendPairingOffer? = null
+    var started = 0
+    var stopped = 0
+    val removed = ArrayList<String>()
     private var now = 1_000L
 
     @Synchronized
@@ -27,7 +31,7 @@ class FakeHost(vararg guests: String) : SendHostInterface {
         return id
     }
 
-    override fun devices() = known
+    override fun devices(): List<SendDevice> = known.toList()
 
     @Synchronized
     override fun pending(deviceId: String) = items.filter { it.deviceId == deviceId }
@@ -48,18 +52,30 @@ class FakeHost(vararg guests: String) : SendHostInterface {
         add(deviceId) { SendOutboxItem(it, deviceId, "file", null, null, path, File(path).name, File(path).length(), mime, sourceId, takenMs, clip, now++) }
 
     override fun awaitingApproval() = 0uL
-    override fun closePairing() = Unit
-    override fun currentPairing(addresses: List<String>): SendPairingOffer? = null
+    override fun closePairing() {
+        offer = null
+    }
+    override fun currentPairing(addresses: List<String>): SendPairingOffer? = offer
     override fun galleryAdd(deviceId: String, sourceId: String) = Unit
     override fun galleryContains(deviceId: String, sourceId: String) = false
     override fun history(): List<SendHistoryItem> = emptyList()
-    override fun hostId() = "host-test-0001"
-    override fun openPairing(addresses: List<String>): SendPairingOffer = TODO()
+    override fun hostId() = "phone-id-0001"
+    override fun openPairing(addresses: List<String>): SendPairingOffer =
+        SendPairingOffer("lazysend://pair?code=${newId()}", "ABCD2345", "123 456", "654 321").also { offer = it }
     override fun port(): UShort? = null
     override fun receivingGallery(deviceId: String) = false
-    override suspend fun removeDevice(id: String) = false
+    override suspend fun removeDevice(id: String): Boolean {
+        removed += id
+        return known.removeAll { it.id == id }
+    }
     override fun setName(name: String) = Unit
     override fun setReceiveRoot(path: String) = Unit
-    override suspend fun start(port: UShort): UShort = port
-    override suspend fun stop() = Unit
+    override suspend fun start(port: UShort): UShort {
+        started++
+        return 52999u
+    }
+
+    override suspend fun stop() {
+        stopped++
+    }
 }
