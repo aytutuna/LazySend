@@ -19,6 +19,8 @@ const work = join(root, ".scratch", "windows-host");
 const runner = "com.lazysend.lazysend.debug.test/androidx.test.runner.AndroidJUnitRunner";
 rmSync(work, { recursive: true, force: true });
 mkdirSync(work, { recursive: true });
+// Android 17 asks an app that targets it for this before it may reach a computer on the network; older systems do not know it.
+spawnSync("adb", ["shell", "pm", "grant", "com.lazysend.lazysend.debug", "android.permission.ACCESS_LOCAL_NETWORK"]);
 
 // Asynchronous, so what the host or the server prints is still answered while the test runs.
 async function instrument(test, args) {
