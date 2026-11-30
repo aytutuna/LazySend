@@ -29,6 +29,25 @@ sealed interface Reach {
     data object Forgotten : Reach
 }
 
+/** Asks a computer something small on the addresses of [record] and gives the record as the core learned it; throws what the core reports. */
+fun interface Probe {
+    suspend fun ask(record: SendHostRecord, phoneId: String): SendHostRecord
+}
+
+/** The core asks every address of the record at once and gives up after its own 4 second hello, so the probe waits a little longer. */
+class CoreProbe(private val timeoutMs: Long = 7000) : Probe {
+    override suspend fun ask(record: SendHostRecord, phoneId: String): SendHostRecord {
+        val session = SendSession(record, phoneId)
+        try {
+            withTimeout(timeoutMs) { session.galleryMissing(emptyList()) }
+            return session.host()
+        } finally {
+            session.cancel()
+            session.close()
+        }
+    }
+}
+
 /**
  * The computers this phone is a guest of, for the Rust core: their records as the core wants them, and which of them answer now.
  * The core connects and reconnects by itself; this finds a computer that moved (its announcement, or a look around this phone's
@@ -39,6 +58,9 @@ class PcLinks(
     private val nsd: NsdFinder?,
     private val clock: () -> Long = System::currentTimeMillis,
     private val subnets: () -> List<Subnet> = ::localSubnets,
+    private val probe: Probe = CoreProbe(),
+    private val announced: suspend () -> Map<String, List<String>> = { nsd?.find(2000).orEmpty() },
+    private val scan: suspend (Int) -> List<String> = { probeSubnets(it) },
 ) {
     /** What looking around the local networks found: announcements by PC id, and hosts that took a connection on a port. */
     private class Search(val at: Long, val announced: Map<String, List<String>>, val probed: Map<Int, List<String>>)
@@ -110,8 +132,8 @@ class PcLinks(
         val last = lastSearch
         val every = if (userAction) 10_000L else 60_000L
         if (last != null && clock() - last.at < every) return last
-        val announced = nsd?.find(2000).orEmpty()
-        val probed = pcs.pcs.value.map { it.port }.distinct().associateWith { probeSubnets(it) }
+        val announced = announced()
+        val probed = pcs.pcs.value.map { it.port }.distinct().associateWith { scan(it) }
         Search(clock(), announced, probed).also { lastSearch = it }
     }
 
@@ -119,10 +141,8 @@ class PcLinks(
     private suspend fun attempt(pc: Pc, extra: List<String>): Reach {
         val stored = pcs.get(pc.id) ?: return Reach.Forgotten
         val record = record(stored)?.let { it.copy(addresses = (extra + it.addresses).distinct()) } ?: return Reach.Unreachable
-        val session = SendSession(record, pcs.phoneId)
         try {
-            withTimeout(4000) { session.galleryMissing(emptyList()) }
-            val learned = session.host()
+            val learned = probe.ask(record, pcs.phoneId)
             remember(stored, learned)
             return Reach.Reached(learned.lastAddress.orEmpty(), linkKindFor(learned.lastAddress.orEmpty(), subnets()))
         } catch (e: SendFailure.Refused) {
@@ -131,9 +151,6 @@ class PcLinks(
             return Reach.Unreachable
         } catch (e: TimeoutCancellationException) {
             return Reach.Unreachable
-        } finally {
-            session.cancel()
-            session.close()
         }
     }
 
