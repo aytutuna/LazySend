@@ -16,6 +16,7 @@ import uniffi.lazy_link_ffi.SendFailure
 import uniffi.lazy_link_ffi.SendGuestInfo
 import uniffi.lazy_link_ffi.SendHostRecord
 import uniffi.lazy_link_ffi.SendSession
+import uniffi.lazy_link_ffi.SendSessionInterface
 import uniffi.lazy_link_ffi.sendForget
 import uniffi.lazy_link_ffi.sendPairWithLink
 
@@ -61,6 +62,7 @@ class PcLinks(
     private val probe: Probe = CoreProbe(),
     private val announced: suspend () -> Map<String, List<String>> = { nsd?.find(2000).orEmpty() },
     private val scan: suspend (Int) -> List<String> = { probeSubnets(it) },
+    private val sessions: (SendHostRecord, String) -> SendSessionInterface = { record, phone -> SendSession(record, phone) },
 ) {
     /** What looking around the local networks found: announcements by PC id, and hosts that took a connection on a port. */
     private class Search(val at: Long, val announced: Map<String, List<String>>, val probed: Map<Int, List<String>>)
@@ -80,10 +82,10 @@ class PcLinks(
     }
 
     /** A session to send to [pc], on the addresses kept for it now. */
-    fun session(pc: Pc): SendSession {
+    fun session(pc: Pc): SendSessionInterface {
         val current = pcs.get(pc.id) ?: pc
         val record = record(current) ?: throw LinkException(0, "keyUnreadable", "The key for ${pc.name} cannot be read. Pair with it again.")
-        return SendSession(record, pcs.phoneId)
+        return sessions(record, pcs.phoneId)
     }
 
     /** Keeps what the core learned of the computer: the address that answered and the ones it announces. */

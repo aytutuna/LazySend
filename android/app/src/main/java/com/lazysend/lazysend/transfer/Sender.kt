@@ -26,7 +26,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.lazy_link_ffi.SendFailure
 import uniffi.lazy_link_ffi.SendFileOptions
-import uniffi.lazy_link_ffi.SendSession
+import uniffi.lazy_link_ffi.SendSessionInterface
 import uniffi.lazy_link_ffi.SendProgress as ByteProgress
 
 /** What a row says when the person stopped it. */
@@ -88,7 +88,7 @@ class Sender(
         links.connect(pc, userAction = userAction) as? Reach.Reached ?: throw IOException("${pc.name} is not reachable.")
 
     // The session learns where the computer answered; what it learned is kept whatever the send came to.
-    private suspend fun <T> withSession(pc: Pc, block: suspend (SendSession) -> T): T {
+    private suspend fun <T> withSession(pc: Pc, block: suspend (SendSessionInterface) -> T): T {
         val session = links.session(pc)
         try {
             return block(session)
@@ -97,7 +97,7 @@ class Sender(
             throw e
         } finally {
             runCatching { links.remember(pc, session.host()) }
-            session.close()
+            (session as? AutoCloseable)?.close()
         }
     }
 
@@ -244,7 +244,8 @@ class Sender(
             if (e is SendFailure.Refused && e.status.toInt() == 401 && sentTo != null) {
                 forgottenBy(sentTo, id)
             } else {
-                if (e is SendFailure.Refused && e.status.toInt() in 400..499 && e.status.toInt() != 408 && e.status.toInt() != 429) {
+                // A file this phone cannot read, or a refusal that will not change, waits for the person's Send again.
+                if (e is SendFailure.LocalFile || (e is SendFailure.Refused && e.status.toInt() in 400..499 && e.status.toInt() != 408 && e.status.toInt() != 429)) {
                     outgoing.update(id) { it.copy(refused = true) }
                 }
                 timeline.update(id) { it.copy(state = EntryState.Failed, detail = sentTo?.let { pc -> words(pc, e) } ?: e.message.orEmpty()) }

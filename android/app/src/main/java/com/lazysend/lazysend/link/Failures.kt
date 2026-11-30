@@ -12,6 +12,7 @@ fun SendFailure.toException(): Exception = when (this) {
     is SendFailure.DiskFull -> LinkException(507, "diskFull", reason)
     is SendFailure.FolderUnusable -> IOException(reason)
     is SendFailure.Network -> IOException(reason)
+    is SendFailure.LocalFile -> IOException(reason)
     is SendFailure.Invalid -> IllegalArgumentException(reason)
     else -> IOException(message)
 }
