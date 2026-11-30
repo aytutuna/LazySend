@@ -69,11 +69,15 @@ class Receiver(
         val sink = Sink(pc)
         try {
             while (ask(pc, collector, wait, sink)) Unit
+            sweep()
         } finally {
             (collector as? AutoCloseable)?.close()
         }
         return sink.taken
     }
+
+    /** What an ask could not place, for want of room, is tried again; the placer leaves alone what is not yet a minute old. */
+    private suspend fun sweep() = withContext(Dispatchers.IO) { placer.sweep() }
 
     private fun collectorFor(pc: Pc): SendCollectorInterface? {
         val record = links.record(links.pc(pc.id) ?: pc) ?: return null
@@ -99,7 +103,7 @@ class Receiver(
             while (true) {
                 coroutineContext.ensureActive()
                 // What an earlier ask could not place, for want of room, goes now.
-                withContext(Dispatchers.IO) { placer.sweep() }
+                sweep()
                 val reached = links.awaitReachable(pc) ?: return
                 val collector = collectorFor(pc)
                 if (collector == null) {
@@ -109,7 +113,10 @@ class Receiver(
                 val sink = Sink(pc)
                 try {
                     var more = false
-                    while (true) more = ask(pc, collector, if (more) 0 else MAX_OUTBOX_WAIT, sink).also { links.reached(pc, reached.host) }
+                    while (true) {
+                        more = ask(pc, collector, if (more) 0 else MAX_OUTBOX_WAIT, sink).also { links.reached(pc, reached.host) }
+                        sweep()
+                    }
                 } catch (e: SendFailure.Refused) {
                     if (e.status.toInt() == 401) return
                     delay(5000)

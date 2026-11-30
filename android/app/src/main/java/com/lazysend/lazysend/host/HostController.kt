@@ -190,7 +190,7 @@ class HostController(
         android.util.Log.i("LazySend", "link core open")
         withContext(Dispatchers.IO) {
             requeueOld()
-            placer.sweep(startup = true)
+            placer.sweep()
         }
         opened
     }

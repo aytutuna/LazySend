@@ -33,7 +33,8 @@ class ReceiverTest {
             if (noRoom) throw IOException("No space left on device") else files.create(name, mime, folder)
     }
     private val told = ArrayList<String>()
-    private val placer = Placer(staging, ReceivedPublisher(staging, flaky) { null }, timeline, { _, _, text -> told += text }, { _, _ -> })
+    private var now = 1_000_000L
+    private val placer = Placer(staging, ReceivedPublisher(staging, flaky) { null }, timeline, { _, _, text -> told += text }, { _, _ -> }, { now })
     private val record = SendHostRecord(pc.id, pc.name, pin, listOf("10.0.0.9"), 52734u, "10.0.0.9", "secret")
     private val asks = ArrayDeque<(SendCollectSink) -> Boolean>()
     private val links = PcLinks(store, null, probe = Probe { r, _ -> r }, announced = { emptyMap() }, scan = { emptyList() })
@@ -84,7 +85,10 @@ class ReceiverTest {
         assertTrue(told[0], "saved when there is room" in told[0])
 
         noRoom = false
-        placer.sweep(startup = true)
+        placer.sweep()
+        assertTrue("a minute has not passed", doc.exists())
+        now += 61_000
+        placer.sweep()
         assertFalse(doc.exists())
         assertEquals("the row of the file is right now", EntryState.Done, timeline.get("in-i1")!!.state)
         assertEquals(2, files.finished.size)
@@ -151,6 +155,17 @@ class ReceiverTest {
         } catch (e: SendFailure.DiskFull) {
             assertEquals("No room", e.reason)
         }
+    }
+
+    @Test
+    fun aLeftOverFileIsPlacedByTheNextAsksOnceAMinuteOld() = runBlocking {
+        val left = staged("left.bin")
+        receiver.collect(pc, 0)
+        assertTrue(left.exists())
+        now += 61_000
+        receiver.collect(pc, 0)
+        assertFalse(left.exists())
+        assertEquals(1, files.finished.size)
     }
 
     @Test

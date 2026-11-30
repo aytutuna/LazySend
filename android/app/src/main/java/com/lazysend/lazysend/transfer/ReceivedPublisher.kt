@@ -35,6 +35,8 @@ class ReceivedPublisher(
     fun publish(file: File, gallery: Boolean): Published? {
         if (!running.add(file.path)) return null
         try {
+            // Another call placed it and deleted it between this one's listing and its turn.
+            if (!file.exists()) return null
             val name = file.name
             val folder = file.parentFile!!.relativeTo(staging).invariantSeparatorsPath.takeIf { it != "." }.orEmpty()
             val mime = mimeOf(name)

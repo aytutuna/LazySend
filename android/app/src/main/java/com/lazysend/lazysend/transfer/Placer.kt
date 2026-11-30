@@ -39,6 +39,7 @@ class Placer(
 
     // The row of a library is written every few files, not each time: [flush] writes the rest.
     @Volatile private var unsaved = 0
+    private val galleryLock = Any()
 
     /**
      * Places [file]. [entryId] is the row of the file and [galleryRow] the one that counts a library's files; [deviceId] is for the
@@ -54,15 +55,17 @@ class Placer(
         }
         if (published.duplicate) return Result.Duplicate
         if (gallery) {
-            // A gallery is thousands of files: one row counts them.
-            if (timeline.get(entryId) != null) timeline.remove(entryId)
-            val before = timeline.get(galleryRow)
-            timeline.add(
-                TimelineEntry(
-                    galleryRow, clock(), Direction.Received, EntryKind.Gallery, from, "Photos and videos", state = EntryState.Done,
-                    count = (before?.count ?: 0) + 1, bytes = (before?.bytes ?: 0) + published.size,
-                ),
-            )
+            // A gallery is thousands of files: one row counts them, and two files placed at once both count.
+            synchronized(galleryLock) {
+                if (timeline.get(entryId) != null) timeline.remove(entryId)
+                val before = timeline.get(galleryRow)
+                timeline.add(
+                    TimelineEntry(
+                        galleryRow, clock(), Direction.Received, EntryKind.Gallery, from, "Photos and videos", state = EntryState.Done,
+                        count = (before?.count ?: 0) + 1, bytes = (before?.bytes ?: 0) + published.size,
+                    ),
+                )
+            }
         } else {
             timeline.add(
                 TimelineEntry(
@@ -99,17 +102,19 @@ class Placer(
     }
 
     /**
-     * Places what the core finished and nobody placed: left from a run that stopped, or from a failure like a full phone. At the start
-     * of the process nothing is in flight, so everything goes; later only what a sweep saw at least [minAgeMs] ago.
+     * Places what the core finished and nobody placed: left from a run that stopped, or from a failure like a full phone. Only what a
+     * sweep saw at least [minAgeMs] ago goes, also just after the start, since the host and the watches are running by then. One sweep
+     * runs at a time.
      */
-    fun sweep(startup: Boolean = false, minAgeMs: Long = 60_000) {
+    @Synchronized
+    fun sweep(minAgeMs: Long = 60_000) {
         val now = clock()
         val present = publisher.pending()
         seen.keys.retainAll(present.map { it.path }.toSet())
         rows.keys.retainAll(present.map { it.path }.toSet())
         for (file in present) {
             val first = seen.getOrPut(file.path) { now }
-            if (!startup && now - first < minAgeMs) continue
+            if (now - first < minAgeMs) continue
             val from = file.relativeTo(staging).invariantSeparatorsPath.substringBefore('/')
             val id = rows[file.path] ?: ("in-staged-" + Integer.toHexString(file.relativeTo(staging).path.hashCode()))
             val result = place(from, file, publisher.isGallery(file), false, id, "gallery-staged-$from")
