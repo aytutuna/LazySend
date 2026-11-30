@@ -117,6 +117,7 @@ final class ReceiveHandlerTests: XCTestCase {
         XCTAssertTrue(exists(rig.folder, "Office PC/Gallery/2021-03/IMG_2.jpg"))
         let modified = try XCTUnwrap(try FileManager.default.attributesOfItem(atPath: placed.path)[.modificationDate] as? Date)
         XCTAssertEqual(modified.timeIntervalSince1970, taken.timeIntervalSince1970, accuracy: 1)
+        _ = await waitUntil { rig.timeline.get("in-gallery-office-pc-0001")?.count == 2 }
         let row = rig.timeline.get("in-gallery-office-pc-0001")
         XCTAssertEqual(row?.kind, .gallery)
         XCTAssertEqual(row?.count, 2)
