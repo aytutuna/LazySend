@@ -106,6 +106,29 @@ class Outbox(
         taken: Long? = null,
         clip: Boolean = false,
         open: () -> InputStream,
+    ): OutboxItem = queueCopy(deviceId, name, mime, size, sourceId, taken, clip, fill = { copy -> open().use { input -> copy.outputStream().use { input.copyTo(it) } } }, undo = {})
+
+    /**
+     * Queues a file this phone already keeps by moving it into the outbox's storage instead of copying it; when it cannot be queued it is
+     * put back where it was, so a file that was only kept here is never lost.
+     */
+    fun queueMoved(deviceId: String, source: File, name: String, mime: String?, sourceId: String? = null, taken: Long? = null, clip: Boolean = false): OutboxItem =
+        queueCopy(
+            deviceId, name, mime, source.length(), sourceId, taken, clip,
+            fill = { copy -> if (!source.renameTo(copy)) source.copyTo(copy) },
+            undo = { copy -> if (copy.exists() && !source.exists() && !copy.renameTo(source)) copy.copyTo(source) },
+        ).also { source.delete() }
+
+    private fun queueCopy(
+        deviceId: String,
+        name: String,
+        mime: String?,
+        size: Long?,
+        sourceId: String?,
+        taken: Long?,
+        clip: Boolean,
+        fill: (File) -> Unit,
+        undo: (File) -> Unit,
     ): OutboxItem {
         val core = core()
         if (pending(deviceId).size >= MAX_QUEUED) throw OutboxFullException()
@@ -116,9 +139,10 @@ class Outbox(
         val copy = File(folder, cleanFileName(name))
         folder.mkdirs()
         try {
-            open().use { input -> copy.outputStream().use { input.copyTo(it) } }
+            fill(copy)
             return queued(deviceId, "file", copy.path) { core.queueFile(deviceId, copy.path, mime, sourceId, taken, clip) }
         } catch (e: Exception) {
+            undo(copy)
             folder.deleteRecursively()
             throw e
         }

@@ -197,16 +197,18 @@ class HostController(
 
     // What the Kotlin host had queued for its guests goes into the core's queue, and its rows follow it.
     private fun requeueOld() {
-        for (back in HostMigration.requeue(root, rustDir, outbox, guests.guests.value.mapTo(HashSet()) { it.id })) {
+        HostMigration.requeue(root, rustDir, outbox, guests.guests.value.mapTo(HashSet()) { it.id }) { back ->
             val guest = guests.get(back.deviceId)
-            if (back.item == null || guest == null) {
-                timeline.update("out-${back.oldId}") { it.copy(state = EntryState.Failed, detail = back.why ?: "Not queued again.") }
-                continue
+            when {
+                back.retry -> Unit
+                back.item == null || guest == null -> timeline.update("out-${back.oldId}") { it.copy(state = EntryState.Failed, detail = back.why ?: "Not queued again.") }
+                else -> {
+                    timeline.remove("out-${back.oldId}")
+                    queued(guest, back.item, if (back.item.kind == "file") EntryKind.File else if (back.item.kind == "link") EntryKind.Link else EntryKind.Text, back.item.name ?: back.item.url ?: back.item.text.orEmpty())
+                }
             }
-            timeline.remove("out-${back.oldId}")
-            queued(guest, back.item, if (back.item.kind == "file") EntryKind.File else if (back.item.kind == "link") EntryKind.Link else EntryKind.Text, back.item.name ?: back.item.url ?: back.item.text.orEmpty())
+            timeline.save()
         }
-        timeline.save()
     }
 
     /** The Receive screen opened: listens, and shows a code. */

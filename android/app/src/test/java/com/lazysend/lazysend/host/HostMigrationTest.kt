@@ -82,4 +82,69 @@ class HostMigrationTest {
         assertFalse(File(old, "outgoing").exists())
         assertTrue(HostMigration.requeue(old, rust, outbox, setOf("guest-0001")).isEmpty())
     }
+
+    private fun oldQueue(vararg ids: String) {
+        File(old, "outgoing").mkdirs()
+        val items = ids.joinToString(",") { id ->
+            File(old, "outgoing/$id").writeText("body of $id")
+            """{"id":"$id","deviceId":"guest-0001","kind":"file","path":"${File(old, "outgoing/$id").path.replace("\\", "/")}","name":"$id.txt","size":11,"queued":1}"""
+        }
+        File(old, "outbox.json").writeText("""{"items":[$items]}""")
+        HostMigration.toRust(old, rust, "phone-id-0001")
+    }
+
+    @Test
+    fun aRunThatStoppedHalfWayCarriesOnWithWhatIsLeftAndQueuesNothingTwice() {
+        oldQueue("a1", "b2", "c3")
+        val core = FakeHost("guest-0001")
+        val outbox = Outbox(File(old, "outgoing-copies")).also { it.attach(core) }
+        try {
+            HostMigration.requeue(old, rust, outbox, setOf("guest-0001")) { if (it.oldId == "b2") throw IllegalStateException("the process died") }
+        } catch (e: IllegalStateException) {
+        }
+        assertEquals(2, core.pending("guest-0001").size)
+        assertTrue(File(rust, "old-outbox.json").exists())
+        val again = Outbox(File(old, "outgoing-copies")).also { it.attach(core) }
+        val rest = HostMigration.requeue(old, rust, again, setOf("guest-0001"))
+        assertEquals(listOf("c3"), rest.map { it.oldId })
+        assertEquals(listOf("a1.txt", "b2.txt", "c3.txt"), core.pending("guest-0001").mapNotNull { it.name }.sorted())
+        assertFalse(File(rust, "old-outbox.json").exists())
+        assertFalse(File(old, "outgoing").exists())
+    }
+
+    @Test
+    fun aPhoneWithNoRoomKeepsTheCopyAndTheItemForTheNextStart() {
+        oldQueue("a1")
+        val core = FakeHost("guest-0001")
+        var free = 0L
+        val outbox = Outbox(File(old, "outgoing-copies")) { free }.also { it.attach(core) }
+        val first = HostMigration.requeue(old, rust, outbox, setOf("guest-0001"))
+        assertTrue(first.single().retry)
+        assertEquals("body of a1", File(old, "outgoing/a1").readText())
+        assertTrue(File(rust, "old-outbox.json").readText().contains("a1"))
+        assertTrue(core.pending("guest-0001").isEmpty())
+        free = Long.MAX_VALUE
+        val second = HostMigration.requeue(old, rust, outbox, setOf("guest-0001"))
+        assertEquals("a1.txt", second.single().item!!.name)
+        assertEquals("body of a1", File(second.single().item!!.path!!).readText())
+        assertFalse(File(old, "outgoing/a1").exists())
+        assertFalse(File(rust, "old-outbox.json").exists())
+    }
+
+    @Test
+    fun aFileTheCoreRefusesIsPutBackWhereItWas() {
+        val core = object : uniffi.lazy_link_ffi.SendHostInterface by FakeHost("guest-0001") {
+            override fun queueFile(deviceId: String, path: String, mime: String?, sourceId: String?, takenMs: Long?, clip: Boolean): String =
+                throw uniffi.lazy_link_ffi.SendFailure.Invalid("NoFile")
+        }
+        val outbox = Outbox(File(old, "outgoing-copies")).also { it.attach(core) }
+        val source = File(old, "kept.txt").also { it.writeText("only copy") }
+        try {
+            outbox.queueMoved("guest-0001", source, "kept.txt", null)
+            org.junit.Assert.fail("expected the refusal")
+        } catch (e: IllegalArgumentException) {
+        }
+        assertEquals("only copy", source.readText())
+        assertTrue(File(old, "outgoing-copies").listFiles().orEmpty().isEmpty())
+    }
 }

@@ -71,35 +71,58 @@ object HostMigration {
         marker.writeAtomically("1")
     }
 
-    /** What became of one item of the old queue: its new item, or why it was not kept. */
-    class Requeued(val oldId: String, val deviceId: String, val item: OutboxItem?, val why: String?)
+    /** What became of one item of the old queue: its new item, or why it was not kept. [retry] says it stays for the next start. */
+    class Requeued(val oldId: String, val deviceId: String, val item: OutboxItem?, val why: String?, val retry: Boolean = false)
 
     /**
-     * Queues again, in the core's queue, what the Kotlin host had waiting for its guests, and then deletes the old queue and its copies.
-     * Call it once the core is open; [outbox] is the one that queues for it.
+     * Queues again, in the core's queue, what the Kotlin host had waiting for its guests. A copy is moved into the outbox, not copied, and
+     * old-outbox.json is written again after each item, so a run that stops half way carries on with what is left and never queues
+     * an item twice. An item the phone has no room for, or the queue has none for, stays for the next start; one that cannot be
+     * kept for good (its guest is gone, its copy is gone) is dropped with its copy. Call it once the core is open; [outbox] queues for
+     * it, and [each] hears of every item as it is done.
      */
-    fun requeue(old: File, rust: File, outbox: Outbox, guests: Set<String>): List<Requeued> {
+    fun requeue(old: File, rust: File, outbox: Outbox, guests: Set<String>, each: (Requeued) -> Unit = {}): List<Requeued> {
         val list = File(rust, "old-outbox.json")
         if (!list.exists()) return emptyList()
-        val done = loadJson(list) { OldOutbox() }.items.map { it ->
-            if (it.deviceId !in guests) return@map Requeued(it.id, it.deviceId, null, "That device is not paired any more.")
-            try {
-                val queued = when (it.kind) {
-                    "text" -> outbox.queueText(it.deviceId, it.text.orEmpty(), it.clip)
-                    "link" -> outbox.queueLink(it.deviceId, it.url.orEmpty(), it.clip)
-                    else -> {
-                        val copy = File(it.path ?: throw java.io.IOException("The copy is gone."))
-                        outbox.queueFile(it.deviceId, it.name ?: "file", it.mime, it.size, it.sourceId, it.taken, it.clip) { copy.inputStream() }
-                    }
-                }
-                Requeued(it.id, it.deviceId, queued, null)
-            } catch (e: Exception) {
-                Requeued(it.id, it.deviceId, null, e.message ?: "Not queued again.")
+        var left = loadJson(list) { OldOutbox() }.items
+        val done = ArrayList<Requeued>()
+        for (it in left) {
+            val result = requeueOne(it, outbox, guests)
+            done += result
+            if (!result.retry) {
+                left = left - it
+                list.writeAtomically(LinkJson.encodeToString(OldOutbox(left)))
             }
+            each(result)
         }
-        File(old, "outgoing").deleteRecursively()
-        list.delete()
+        if (left.isEmpty()) {
+            File(old, "outgoing").deleteRecursively()
+            list.delete()
+        }
         return done
+    }
+
+    private fun requeueOne(it: OldItem, outbox: Outbox, guests: Set<String>): Requeued {
+        val copy = it.path?.let(::File)
+        fun dropped(why: String) = Requeued(it.id, it.deviceId, null, why).also { copy?.delete() }
+        if (it.deviceId !in guests) return dropped("That device is not paired any more.")
+        return try {
+            val queued = when (it.kind) {
+                "text" -> outbox.queueText(it.deviceId, it.text.orEmpty(), it.clip)
+                "link" -> outbox.queueLink(it.deviceId, it.url.orEmpty(), it.clip)
+                else -> {
+                    if (copy == null || !copy.isFile) return dropped("The copy is gone.")
+                    outbox.queueMoved(it.deviceId, copy, it.name ?: "file", it.mime, it.sourceId, it.taken, it.clip)
+                }
+            }
+            Requeued(it.id, it.deviceId, queued, null)
+        } catch (e: LowStorageException) {
+            Requeued(it.id, it.deviceId, null, e.message, retry = true)
+        } catch (e: OutboxFullException) {
+            Requeued(it.id, it.deviceId, null, e.message, retry = true)
+        } catch (e: Exception) {
+            dropped(e.message ?: "Not queued again.")
+        }
     }
 
     /** The guests the core holds, read from its file. */
