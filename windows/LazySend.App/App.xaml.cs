@@ -43,6 +43,19 @@ public partial class App : Application
         try
         {
             _model = new AppModel(SendPaths.Default, new CertificateStore(), Dispatcher);
+            _model.Start();
+            _model.Arrived += OnArrived;
+            _model.Copied += (_, text) => _tray?.Balloon("Lazy Send", text, force: true);
+            _model.PairingRequested += (_, name) =>
+            {
+                if (MainWindow is not { IsVisible: true }) _tray?.Balloon("Pairing request", $"{name} wants to pair. Open Lazy Send to answer.", force: true);
+            };
+            _channel = new InstanceChannel(Opened);
+            var window = new MainWindow(_model);
+            MainWindow = window;
+            _tray = new TrayIcon(window.ShowAndActivate, Quit);
+            if (!minimized || files.Count > 0) window.Show();
+            if (files.Count > 0) SendOrShow(files);
         }
         catch (CryptographicException error)
         {
@@ -50,19 +63,20 @@ public partial class App : Application
             Shutdown(1);
             return;
         }
-        _model.Start();
-        _model.Arrived += OnArrived;
-        _model.Copied += (_, text) => _tray?.Balloon("Lazy Send", text, force: true);
-        _model.PairingRequested += (_, name) =>
+        catch (LinkStartException error)
         {
-            if (MainWindow is not { IsVisible: true }) _tray?.Balloon("Pairing request", $"{name} wants to pair. Open Lazy Send to answer.", force: true);
-        };
-        _channel = new InstanceChannel(Opened);
-        var window = new MainWindow(_model);
-        MainWindow = window;
-        _tray = new TrayIcon(window.ShowAndActivate, Quit);
-        if (!minimized || files.Count > 0) window.Show();
-        if (files.Count > 0) SendOrShow(files);
+            MessageBox.Show(error.Message, "Lazy Send", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(1);
+            return;
+        }
+        catch (Exception error)
+        {
+            // Whatever else stops the start: without this the app would stay running with no window and hold the instance mutex.
+            LinkStart.Log(SendPaths.Default, "Lazy Send could not start", error);
+            MessageBox.Show($"Lazy Send could not start: {error.Message}", "Lazy Send", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(1);
+            return;
+        }
     }
 
     internal static IReadOnlyList<string> FilesOf(IEnumerable<string> args) =>

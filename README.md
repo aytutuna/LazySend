@@ -4,9 +4,17 @@ Lazy Send moves text, links, files and whole photo galleries between a computer 
 
 The code is copyright Alazy Inc., all rights reserved (see LICENSE).
 
-The Windows app is in windows/ (LazySend.App and LazySend.Core), the Android app in android/ and the iPhone app in ios/ with its shared Swift package at the root (Sources/LazySendKit, Sources/LazySendIOS). To build and test the Windows part you need the .NET 10 SDK:
+The Windows app is in windows/ (LazySend.App, with LazySend.Core for what it keeps and LazySend.RustCore for its phone link), the Android app in android/ and the iPhone app in ios/ with its shared Swift package at the root (Sources/LazySendKit, Sources/LazySendIOS).
+
+The Windows app's phone link runs on the Rust core of aytutuna/LazyKit, at the commit named in testdata/link.pin. Every Windows build needs its library and C# bindings first. With cargo, uniffi-bindgen-cs and a LazyKit checkout at that commit:
+
+    bash scripts/rust_link_build.sh <LazyKit checkout> .scratch/rust-link x64
+
+then, with the .NET 10 SDK:
 
     dotnet test windows/LazySend.sln
+
+The build looks for the library in .scratch/rust-link/x64 and says so when it is not there; -p:RustLinkDir=<folder> names another one, and a publish for arm64 needs the arm64 folder the same script makes.
 
 Swift does not build on Windows, so the iPhone app is built and tested by the CI workflow on a macOS runner (`swift test` for LazySendKit, XcodeGen and xcodebuild for the app). On a Mac, `xcodegen generate --spec ios/project.yml` writes ios/LazySendiOS.xcodeproj.
 

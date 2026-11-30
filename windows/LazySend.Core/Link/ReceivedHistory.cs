@@ -63,15 +63,6 @@ public sealed class ReceivedHistory
         return item;
     }
 
-    /// <summary>The item a device sent under <paramref name="sendId"/> within the last day, if it is still in the list.</summary>
-    public ReceivedItem? FindSend(string deviceId, string sendId, DateTimeOffset now)
-    {
-        lock (_gate)
-        {
-            return _file.Items.FirstOrDefault(i => i.SendId == sendId && i.DeviceId == deviceId && now - i.Received <= Inbox.DoneKept);
-        }
-    }
-
     public bool Remove(string id)
     {
         lock (_gate)

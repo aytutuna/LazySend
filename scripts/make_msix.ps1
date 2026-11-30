@@ -59,6 +59,15 @@ function New-Package([string] $publish, [string] $arch) {
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed with exit code $LASTEXITCODE" }
     Copy-Item (Join-Path $store 'Assets') (Join-Path $stage 'Assets') -Recurse
 
+    # The phone link is the Rust core's library: the publish must carry it, built for the package's architecture, with its notices.
+    $native = Join-Path $stage 'lazy_link_ffi.dll'
+    if (-not (Test-Path $native)) { throw "lazy_link_ffi.dll is not in $publish. Build it (scripts/rust_link_build.sh) and publish with its -p:RustLinkDir." }
+    $bytes = [IO.File]::ReadAllBytes($native)
+    $machine = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3C) + 4)
+    $wanted = if ($arch -eq 'arm64') { 0xAA64 } else { 0x8664 }
+    if ($machine -ne $wanted) { throw "lazy_link_ffi.dll in $publish is machine type 0x$($machine.ToString('X')), not the $arch one. Build it for $arch (scripts/rust_link_build.sh) and publish with its -p:RustLinkDir." }
+    if (-not (Test-Path (Join-Path $stage 'RUST-THIRD-PARTY-NOTICES.txt'))) { throw "RUST-THIRD-PARTY-NOTICES.txt is missing next to lazy_link_ffi.dll in $publish" }
+
     # The runtime's own third-party notices, from the runtime pack named in the publish's deps.json.
     $deps = Get-Content (Join-Path $publish 'LazySend.deps.json') -Raw | ConvertFrom-Json
     $runtime = @($deps.libraries.PSObject.Properties.Name) | Where-Object { $_ -like "runtimepack.Microsoft.NETCore.App.Runtime.win-$arch/*" } | Select-Object -First 1

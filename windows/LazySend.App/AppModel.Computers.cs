@@ -13,13 +13,13 @@ public sealed partial class AppModel
 
     private void StartComputers()
     {
-        Guest.Connector.Announced = AnnouncedAsync;
-        Guest.Receiver.TextReceived += (_, item) => _ui.BeginInvoke(() => AddReceivedText(item));
-        Guest.Receiver.FileReceived += (_, file) => _ui.BeginInvoke(() => AddReceivedFile(file));
-        Guest.Receiver.Failed += (_, text) => _ui.BeginInvoke(() => Notice?.Invoke(this, text));
+        Guest.Announced = AnnouncedAsync;
+        Guest.TextReceived += (_, item) => _ui.BeginInvoke(() => AddReceivedText(item));
+        Guest.FileReceived += (_, file) => _ui.BeginInvoke(() => AddReceivedFile(file));
+        Guest.Failed += (_, text) => _ui.BeginInvoke(() => Notice?.Invoke(this, text));
         Guest.Forgotten += (_, name) => _ui.BeginInvoke(() => Notice?.Invoke(this, $"{name} no longer recognizes this PC. Connect to it again to send to it."));
         Guest.ReachabilityChanged += (_, _) => _ui.BeginInvoke(UpdateLastSeen);
-        Guest.Hosts.Changed += (_, _) => _ui.BeginInvoke(RefreshPhones);
+        Guest.HostsChanged += (_, _) => _ui.BeginInvoke(RefreshPhones);
         Guest.SendResumed += (_, resumed) => _ui.BeginInvoke(() => ShowResumed(resumed));
         if (Guest.PendingListDamaged) ShowDamagedPending();
         Guest.Start();
@@ -29,7 +29,7 @@ public sealed partial class AppModel
     public async Task<IReadOnlyList<NearbyHost>> FindComputersAsync(CancellationToken cancellation)
     {
         var found = await _browser.FindAsync(TimeSpan.FromSeconds(3), cancellation).ConfigureAwait(false);
-        return [.. found.Where(h => h.Id != Service.Devices.DesktopId)];
+        return [.. found.Where(h => h.Id != Host.DesktopId)];
     }
 
     private async Task<NearbyHost?> AnnouncedAsync(string hostId, CancellationToken cancellation)
@@ -44,7 +44,7 @@ public sealed partial class AppModel
     private void ShowResumed(ResumedSend resumed)
     {
         var send = resumed.Send;
-        string name = Guest.Hosts.Find(send.HostId)?.Name ?? "computer";
+        string name = Guest.FindHost(send.HostId)?.Name ?? "computer";
         SendToComputer(send.HostId, name, TimelineKind.File, null, send.Path, (stop, progress) => resumed.Run(progress, stop), send.Size, resumed.Wait, resumed.Drop);
     }
 

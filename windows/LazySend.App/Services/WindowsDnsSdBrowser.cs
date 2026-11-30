@@ -69,9 +69,9 @@ public sealed class WindowsDnsSdBrowser
             foreach (var (name, found) in names.Zip(resolved))
             {
                 if (found is null || !found.Txt.TryGetValue(Protocol.TxtIdKey, out string? id) || !Protocol.IsValidId(id)) continue;
-                string label = PairedDeviceStore.CleanName(name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) ? name[..^suffix.Length] : name);
+                string label = DeviceText.CleanName(name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) ? name[..^suffix.Length] : name);
                 // The name comes from the network and ends up on screen and in a folder name.
-                string shown = PairedDeviceStore.CleanName(found.Txt.GetValueOrDefault(Protocol.TxtNameKey));
+                string shown = DeviceText.CleanName(found.Txt.GetValueOrDefault(Protocol.TxtNameKey));
                 if (shown.Length == 0) shown = label.Length > 0 ? label : "Computer";
                 var addresses = found.Addresses.Select(a => a.ToString()).Where(a => !a.Contains('%')).ToList();
                 hosts[id] = hosts.TryGetValue(id, out var earlier)

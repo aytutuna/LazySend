@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using LazySend.App.Services;
+using LazySend.Core;
 
 namespace LazySend.App;
 
@@ -13,7 +14,7 @@ public partial class SettingsWindow : Window
     {
         _model = model;
         InitializeComponent();
-        FolderBox.Text = model.Service.Settings.ReceiveRoot;
+        FolderBox.Text = model.Host.ReceiveRoot;
         CopyBox.IsChecked = model.Settings.CopyReceivedText;
         StartBox.IsChecked = ShellIntegration.StartWithWindows;
         if (ShellIntegration.StartWithWindowsLocked is { } locked)
@@ -39,7 +40,7 @@ public partial class SettingsWindow : Window
         try
         {
             Directory.CreateDirectory(folder);
-            _model.Service.Settings.ReceiveRoot = folder;
+            _model.Host.ReceiveRoot = folder;
             FolderBox.Text = folder;
             FooterStatus.Text = "";
         }

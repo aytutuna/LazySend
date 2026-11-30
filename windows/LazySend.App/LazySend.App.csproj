@@ -35,6 +35,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\LazySend.RustCore\LazySend.RustCore.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="LazySend.App.Tests" />
   </ItemGroup>
 

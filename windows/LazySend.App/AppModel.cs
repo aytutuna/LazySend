@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Windows.Threading;
 using LazySend.App.Services;
 using LazySend.Core;
+using LazySend.RustCore;
 
 namespace LazySend.App;
 
@@ -17,7 +18,7 @@ public sealed partial class AppModel : IDisposable
     private readonly WindowsDnsSdAdvertiser _advertiser = new();
     private readonly List<IDisposable> _advertisements = [];
     private readonly CertificateStore _certificates;
-    private string _thumbprint;
+    private readonly CertificateRenewal _renewalCheck;
     private DispatcherTimer? _renewal;
 
     public AppModel(SendPaths paths, CertificateStore certificates, Dispatcher ui)
@@ -27,12 +28,10 @@ public sealed partial class AppModel : IDisposable
         Settings = new AppSettings(paths);
         _certificates = certificates;
         var certificate = certificates.Current();
-        _thumbprint = certificate.Thumbprint;
-        Service = new LinkService(paths, certificate, new LinkServerOptions { AllowPeer = LocalNetworks.IsAllowedPeer });
-        Guest = new GuestService(new HostStore(Path.Combine(paths.Settings, "hosts.json")), Service.History, Service.Settings, new PendingSends(paths.PendingFile),
-                                 Service.Devices.DesktopId, Environment.MachineName,
-                                 typeof(AppModel).Assembly.GetName().Version?.ToString(3) ?? "1.0");
-        Service.Router.ApprovePairing = (request, match, cancellation) =>
+        (Host, Guest) = LinkStart.Create(paths, certificate, typeof(AppModel).Assembly.GetName().Version?.ToString(3) ?? "1.0");
+        _renewalCheck = new CertificateRenewal(certificate.Thumbprint, certificates.Current, c => Host.ReplaceCertificate(c),
+                                               text => _ui.BeginInvoke(() => Notice?.Invoke(this, text)));
+        Host.ApprovePairing = (request, match, cancellation) =>
         {
             _ui.BeginInvoke(() => PairingRequested?.Invoke(this, request.PhoneName));
             return Approver?.Invoke(request, match, cancellation) ?? Task.FromResult(false);
@@ -41,9 +40,9 @@ public sealed partial class AppModel : IDisposable
     }
 
     public SendPaths Paths { get; }
-    public LinkService Service { get; }
-    public GuestService Guest { get; }
-    public LinkRouter Router => Service.Router;
+    public RustHostLink Host { get; }
+    public RustGuestLink Guest { get; }
+
     public AppSettings Settings { get; }
 
     public int Port { get; private set; }
@@ -71,9 +70,9 @@ public sealed partial class AppModel : IDisposable
     {
         try
         {
-            Port = Service.Start(Protocol.DefaultPort);
+            Port = Host.Start(Protocol.DefaultPort);
         }
-        catch (System.Net.Sockets.SocketException e)
+        catch (Exception e) when (e is System.Net.Sockets.SocketException or IOException)
         {
             StartError = $"Lazy Send could not listen for phones: {e.Message}";
         }
@@ -82,7 +81,7 @@ public sealed partial class AppModel : IDisposable
         StartComputers();
         StartUsb();
         _renewal = new DispatcherTimer(DispatcherPriority.Background, _ui) { Interval = TimeSpan.FromDays(1) };
-        _renewal.Tick += (_, _) => RenewCertificate();
+        _renewal.Tick += (_, _) => _renewalCheck.Check();
         _renewal.Start();
         StatusChanged?.Invoke(this, EventArgs.Empty);
         ReadFirewall();
@@ -93,22 +92,6 @@ public sealed partial class AppModel : IDisposable
         Firewall = read.Result;
         StatusChanged?.Invoke(this, EventArgs.Empty);
     }, CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.FromCurrentSynchronizationContext());
-
-    /// <summary>A certificate near its end is renewed with the same key; the server then presents the new one.</summary>
-    private void RenewCertificate()
-    {
-        try
-        {
-            var certificate = _certificates.Current();
-            if (certificate.Thumbprint == _thumbprint) return;
-            Service.ReplaceCertificate(certificate);
-            _thumbprint = certificate.Thumbprint;
-        }
-        catch (CryptographicException e)
-        {
-            System.Diagnostics.Trace.TraceWarning($"Could not renew the phone link certificate: {e.Message}");
-        }
-    }
 
     private void RefreshNetwork()
     {
@@ -124,7 +107,7 @@ public sealed partial class AppModel : IDisposable
         AdvertiseProblem = null;
         if (Port == 0) return;
         string name = Environment.MachineName;
-        var txt = Protocol.TxtRecords(Service.Devices.DesktopId, Router.DesktopName());
+        var txt = Protocol.TxtRecords(Host.DesktopId, Host.DesktopName);
         foreach (var network in NetworkWatcher.Interfaces())
         {
             try
@@ -146,6 +129,6 @@ public sealed partial class AppModel : IDisposable
         _network.Dispose();
         foreach (var advertisement in _advertisements) advertisement.Dispose();
         _advertisements.Clear();
-        Service.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(5));
+        Host.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(5));
     }
 }

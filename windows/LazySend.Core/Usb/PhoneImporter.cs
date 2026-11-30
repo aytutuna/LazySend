@@ -37,7 +37,7 @@ public sealed record ImportProgress(int Done, int Total, long Bytes, long TotalB
 
 public sealed record ImportResult(ImportOutcome Outcome, int Imported, int Skipped, int Unreadable, long Bytes, string Folder, string? Message = null);
 
-public sealed class PhoneImporter(GalleryIndex index, Func<string> receiveRoot)
+public sealed class PhoneImporter(IReceivedIndex index, Func<string> receiveRoot)
 {
     private const int ChunkBytes = 1 << 20;
     private static readonly TimeSpan ProgressEvery = TimeSpan.FromMilliseconds(250);
@@ -174,7 +174,7 @@ public sealed class PhoneImporter(GalleryIndex index, Func<string> receiveRoot)
             }
             string path = Path.Combine(directory, FileNames.Unique(directory, FileNames.Clean(item.Name)));
             File.Move(part, path);
-            Inbox.MarkAsDownloaded(path);
+            FileNames.MarkAsDownloaded(path);
             if (item.Date.Year is >= 1980 and <= 2100) File.SetLastWriteTimeUtc(path, item.Date.UtcDateTime);
             return written;
         }

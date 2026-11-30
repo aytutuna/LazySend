@@ -70,7 +70,7 @@ public partial class ConnectWindow : Window
             FooterStatus.Text = "Choose the computer above, or paste its link.";
             return;
         }
-        else if (PairingSession.NormalizeShortCode(input) is null)
+        else if (ShortCode.Normalize(input) is null)
         {
             FooterStatus.Text = "The code is 8 letters and digits, like 7KQ2-M9XD.";
             return;

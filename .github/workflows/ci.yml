@@ -24,8 +24,6 @@ jobs:
             echo "CONTRACTS.md is a local note: it is not tracked and no text names it"
             exit 1
           fi
-      - name: Test
-        run: dotnet test windows\LazySend.sln
       - name: LazyKit commit from testdata/link.pin
         id: kit
         working-directory: .
@@ -43,12 +41,18 @@ jobs:
         shell: bash
         run: bash scripts/link_testdata.sh kit kit
       - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+        with:
+          targets: aarch64-pc-windows-msvc
       # fc32e9b is the tag v0.12.0+v0.32.0
       - name: Install uniffi-bindgen-cs
         run: cargo install uniffi-bindgen-cs --git https://github.com/NordSecurity/uniffi-bindgen-cs --rev fc32e9bbf91ee66b0b92241f575cbce1bf5e3151 --locked
-      - name: Rust link core through its C# bindings
+      # Both architectures, so the Store package's arm64 library is known to build; the tests run on x64.
+      - name: Build the Rust link core
         shell: bash
-        run: bash scripts/rust_link_cs.sh kit
+        run: bash scripts/rust_link_build.sh kit .scratch/rust-link x64 arm64
+      # The app, the adapters and their tests all run on the Rust core in .scratch/rust-link/x64.
+      - name: Test
+        run: dotnet test windows\LazySend.sln
 
   android:
     runs-on: ubuntu-latest
@@ -98,6 +102,16 @@ jobs:
         shell: bash
         run: bash scripts/link_testdata.sh kit kit
       - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+      # The Kotlin host and phone client against the Rust core, both ways. The class is run on its own with the example required, so a
+      # run that finds no cross test fails (Gradle refuses a --tests filter that matches nothing) and none is skipped.
+      - name: Rust cross example
+        working-directory: kit/rust
+        run: cargo build --locked -p lazy-send-link --example cross
+      - name: Kotlin against the Rust core
+        env:
+          LAZY_CROSS_REQUIRED: '1'
+          LAZY_CROSS_CLI: ${{ github.workspace }}/kit/rust/target/debug/examples/cross
+        run: ./gradlew :app:testDebugUnitTest --tests '*RustCrossTest*' --console=plain
       - run: cargo install cargo-ndk --version 4.1.2 --locked
       - run: rustup target add aarch64-linux-android x86_64-linux-android
       - name: Enable KVM
@@ -150,6 +164,19 @@ jobs:
         run: bash scripts/link_testdata.sh kit kit
       - name: Rust link core through its Swift bindings
         run: bash scripts/rust_link_swift.sh kit
+      # The Swift host, phone client and the Mac's guest against the Rust core, both ways. The example is required, and the log is
+      # checked for the four tests, so a run that finds none (or skips them) fails.
+      - name: Rust cross example
+        working-directory: kit/rust
+        run: cargo build --locked -p lazy-send-link --example cross
+      - name: Swift against the Rust core
+        shell: bash
+        env:
+          LAZY_CROSS_REQUIRED: '1'
+          LAZY_CROSS_CLI: ${{ github.workspace }}/kit/rust/target/debug/examples/cross
+        run: |
+          swift test --filter LazySendServerTests.RustCrossTests 2>&1 | tee "$RUNNER_TEMP/cross.log"
+          grep -Eq "Executed 4 tests, with 0 failures" "$RUNNER_TEMP/cross.log"
       - name: Test LazySendKit
         run: swift test --filter LazySendKitTests
       - name: Test LazySendServer

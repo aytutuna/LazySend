@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The phone link: the host and the guest over the generated C# bindings of LazyKit's lazy-link-ffi. Every build needs the native
+    library and the bindings made first (scripts/rust_link_build.sh), in RustLinkDir (the x64 folder under .scratch\rust-link unless
+    the build says otherwise).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>LazySend.RustCore</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);CS8981;CS1591;CS0108;CS0649;CS8618</NoWarn>
+  </PropertyGroup>
+
+  <Target Name="NeedRustLink" BeforeTargets="BeforeBuild;BeforeResolveReferences;CoreCompile" Condition="!Exists('$(RustLinkDir)/lazy_link_ffi.dll') Or !Exists('$(RustLinkDir)/lazy_link_ffi.cs')">
+    <Error Text="The Rust link core is not built: $(RustLinkDir) has no lazy_link_ffi.dll and lazy_link_ffi.cs. Run scripts/rust_link_build.sh &lt;LazyKit checkout&gt; .scratch/rust-link x64, or pass -p:RustLinkDir=&lt;folder&gt;." />
+  </Target>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LazySend.Core\LazySend.Core.csproj" />
+    <Compile Include="$(RustLinkDir)/lazy_link_ffi.cs" Link="Generated/lazy_link_ffi.cs" />
+    <None Include="$(RustLinkDir)/lazy_link_ffi.dll" CopyToOutputDirectory="PreserveNewest" Link="lazy_link_ffi.dll" />
+    <None Include="$(RustLinkDir)/RUST-THIRD-PARTY-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" Link="RUST-THIRD-PARTY-NOTICES.txt" Condition="Exists('$(RustLinkDir)/RUST-THIRD-PARTY-NOTICES.txt')" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="LazySend.RustLink.Tests" />
+  </ItemGroup>
+
+</Project>
