@@ -102,3 +102,22 @@ final class MatchCodeTests: XCTestCase {
         XCTAssertEqual(SpkiFingerprint.matchCode(fingerprint, shortCode: "7KQ2M9XD"), "987 292")
     }
 }
+
+final class ServedConnectionTests: XCTestCase {
+    private let wifi = [Subnet(name: "en0", address: 0xC0A8_0105, prefix: 24)]
+
+    func testALoopbackOrHostInterfaceConnectionIsServed() {
+        XCTAssertTrue(Peers.isServed(peer: "127.0.0.1", local: "127.0.0.1", subnets: wifi, subnets6: []))
+        XCTAssertTrue(Peers.isServed(peer: "192.168.1.9", local: "192.168.1.5", subnets: wifi, subnets6: []))
+    }
+
+    func testAConnectionToAnAddressOfAnotherInterfaceIsNot() {
+        // A Tailscale or cellular address of this device, reached by a peer that is itself "private".
+        XCTAssertFalse(Peers.isServed(peer: "10.0.0.8", local: "100.64.1.2", subnets: wifi, subnets6: []))
+        XCTAssertFalse(Peers.isServed(peer: "192.168.1.9", local: "10.7.7.7", subnets: wifi, subnets6: []))
+    }
+
+    func testAPeerOutsideTheNetworkIsNotServedOnAHostInterface() {
+        XCTAssertFalse(Peers.isServed(peer: "8.8.8.8", local: "192.168.1.5", subnets: wifi, subnets6: []))
+    }
+}

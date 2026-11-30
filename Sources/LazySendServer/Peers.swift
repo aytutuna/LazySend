@@ -60,6 +60,25 @@ public enum Peers {
         return subnets6.contains { $0.contains(b) }
     }
 
+    /// Whether a connection is served: it arrived on loopback or on an address of an interface this device hosts on (on a phone: Wi-Fi, wired
+    /// and hotspot, not cellular, Tailscale or a VPN), and the peer is on the network that address belongs to. The core listens on every
+    /// interface, so the interface is checked here.
+    public static func isServed(peer: String, local: String, subnets: [Subnet] = Peers.hostSubnets(), subnets6: [Subnet6] = Peers.hostSubnets6()) -> Bool {
+        let own = NWEndpoint.Host(local)
+        guard let bytes = bytes(own) else { return false }
+        let loopback = bytes.count == 4 ? bytes[0] == 127 : (bytes[0..<15].allSatisfy { $0 == 0 } && bytes[15] == 1)
+        var onHostInterface = loopback
+        if bytes.count == 4 {
+            let value = bytes.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            onHostInterface = onHostInterface || subnets.contains { $0.contains(value) }
+        } else {
+            onHostInterface = onHostInterface || subnets6.contains { $0.contains(bytes) }
+        }
+        let link = (bytes.count == 16 && (bytes[0] == 0xFE) && (bytes[1] & 0xC0) == 0x80)
+        guard onHostInterface || link else { return false }
+        return isAllowed(NWEndpoint.Host(peer), subnets: subnets, subnets6: subnets6)
+    }
+
     /// Every interface that is up, a USB hotspot included: IPv4 addresses with self-assigned ones last, then the
     /// global and unique-local IPv6 ones, at most `LinkProtocol.maxAddresses`.
     public static func pairingAddresses(_ subnets: [Subnet] = Peers.hostSubnets(), _ subnets6: [Subnet6] = Peers.hostSubnets6()) -> [String] {
