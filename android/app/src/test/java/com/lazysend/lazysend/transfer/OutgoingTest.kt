@@ -50,4 +50,20 @@ class OutgoingTest {
         again.remove(a.id)
         assertFalse(File(folder, "aaaa").exists())
     }
+
+    @Test
+    fun aMoveThatFailsLeavesTheOnlyCopyForTheNextLoad() {
+        val a = send("aaaa", "report.pdf")
+        writeList(a)
+        File(folder, "aaaa.moving").writeText("one")
+        // Something with files in it is where the copy should go, so the move cannot be made.
+        val blocker = File(folder, "aaaa/report.pdf").also { it.mkdirs() }
+        File(blocker, "inside").writeText("x")
+        Outgoing(folder)
+        assertEquals("one", File(folder, "aaaa.moving").readText())
+        File(blocker, "inside").delete()
+        blocker.delete()
+        assertEquals("one", Outgoing(folder).file(a).readText())
+        assertFalse(File(folder, "aaaa.moving").exists())
+    }
 }

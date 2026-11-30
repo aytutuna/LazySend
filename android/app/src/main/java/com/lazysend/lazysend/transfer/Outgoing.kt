@@ -43,7 +43,8 @@ class Outgoing(private val folder: File) {
         if (!moving.isFile) return
         val target = file(send)
         target.parentFile!!.mkdirs()
-        if (!moving.renameTo(target)) moving.delete()
+        // A move that fails leaves the copy where it is, to be tried again at the next load.
+        moving.renameTo(target)
     }
 
     @get:Synchronized
