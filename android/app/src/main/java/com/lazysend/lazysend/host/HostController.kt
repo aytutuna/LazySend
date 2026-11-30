@@ -12,7 +12,7 @@ import com.lazysend.lazysend.link.AndroidPlatform
 import com.lazysend.lazysend.link.DEFAULT_PORT
 import com.lazysend.lazysend.transfer.Asset
 import com.lazysend.lazysend.transfer.ClipContent
-import com.lazysend.lazysend.transfer.ReceivedPublisher
+import com.lazysend.lazysend.transfer.Placer
 import com.lazysend.lazysend.transfer.Subnet
 import com.lazysend.lazysend.transfer.clipContent
 import com.lazysend.lazysend.transfer.receivedKind
@@ -68,7 +68,7 @@ const val PAIRING_LIFETIME_MS = 5 * 60 * 1000L
 class HostController(
     private val root: File,
     private val staging: File,
-    private val publisher: ReceivedPublisher,
+    private val placer: Placer,
     private val timeline: Timeline,
     private val hostId: () -> String,
     private val hostName: () -> String,
@@ -176,13 +176,8 @@ class HostController(
         outbox.attach(opened)
         guests.set(opened.devices().map { it.toGuest() })
         host = opened
-        withContext(Dispatchers.IO) { sweep() }
+        withContext(Dispatchers.IO) { placer.sweep(startup = true) }
         opened
-    }
-
-    /** Files the core completed in an earlier run that were not placed in the media store. */
-    private fun sweep() {
-        for (file in publisher.pending()) place(null, file, publisher.isGallery(file), false)
     }
 
     /** The Receive screen opened: listens, and shows a code. */
@@ -320,6 +315,8 @@ class HostController(
 
     private fun tick(core: SendHost) {
         outbox.poll()
+        // What the media store would not take, for want of room, is tried again now and then.
+        if (ticks % 30 == 29) placer.sweep()
         if (++ticks % 2 != 0) return
         if (screenOpen && !paused) {
             val offer = core.currentPairing(networks.pairingAddresses())
@@ -404,46 +401,6 @@ class HostController(
         timeline.save()
     }
 
-    // The files a guest sent are placed in the media store, and the timeline hears of each when it is there.
-    private fun place(deviceName: String?, file: File, gallery: Boolean, clip: Boolean, deviceId: String? = null) {
-        // A file found in staging without its event is named for the folder the core made for the device.
-        val from = deviceName ?: file.relativeTo(staging).invariantSeparatorsPath.substringBefore('/')
-        val published = try {
-            publisher.publish(file, gallery) ?: return
-        } catch (e: Exception) {
-            timeline.add(
-                TimelineEntry(
-                    "in-${newId()}", clock(), Direction.Received, EntryKind.File, from, file.name,
-                    state = EntryState.Failed, detail = e.message.orEmpty(),
-                ),
-            )
-            timeline.save()
-            return
-        }
-        if (published.duplicate) return
-        if (gallery) {
-            // A gallery is thousands of files: one entry counts them.
-            val id = "gallery-in-${deviceId ?: from}"
-            val before = timeline.get(id)
-            timeline.add(
-                TimelineEntry(
-                    id, clock(), Direction.Received, EntryKind.Gallery, from, "Photos and videos", state = EntryState.Done,
-                    count = (before?.count ?: 0) + 1, bytes = (before?.bytes ?: 0) + published.size,
-                ),
-            )
-        } else {
-            timeline.add(
-                TimelineEntry(
-                    "in-${newId()}", clock(), Direction.Received, EntryKind.File, from, published.name, state = EntryState.Done,
-                    bytes = published.size, totalBytes = published.size, uri = published.uri, mime = published.mime, clip = clip,
-                ),
-            )
-            notifyReceived(published.name.hashCode(), from, published.name)
-            if (clip) clipContent(EntryKind.File, published.name, published.uri, published.mime)?.let { onClip(it, from) }
-        }
-        timeline.save()
-    }
-
     private inner class Events : SendHostEvents {
         override suspend fun approvePairing(guestId: String, guestName: String, platform: String, matchCode: String): Boolean {
             pairedSinceOpen = true
@@ -488,7 +445,10 @@ class HostController(
 
         override fun fileReceived(file: SendReceivedFile) {
             val staged = File(file.path)
-            scope.launch(Dispatchers.IO) { place(file.deviceName, staged, file.sourceId != null, file.clip, file.deviceId) }
+            scope.launch(Dispatchers.IO) {
+                placer.place(file.deviceName, staged, file.sourceId != null, file.clip, "in-" + newId(), "gallery-in-${file.deviceId}")
+                placer.flush()
+            }
         }
     }
 }

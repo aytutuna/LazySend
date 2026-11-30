@@ -19,25 +19,33 @@ import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.coroutineContext
 import uniffi.lazy_link_ffi.SendCollectSink
 import uniffi.lazy_link_ffi.SendCollectedItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import uniffi.lazy_link_ffi.SendCollector
+import uniffi.lazy_link_ffi.SendCollectorInterface
+import uniffi.lazy_link_ffi.SendHostRecord
 import uniffi.lazy_link_ffi.SendFailure
 import uniffi.lazy_link_ffi.SendPlatform
-
-private const val GALLERY_SAVE_EVERY = 20
 
 /** This phone has no room left. The item stays queued on the PC and is asked for again later. */
 class StorageFullException(cause: Exception) : IOException(cause.message, cause)
 
 internal fun isOutOfSpace(e: IOException): Boolean = e.message.orEmpty().let { "ENOSPC" in it || "No space left" in it }
 
+/** Makes what takes the items of a computer's queue; the core's collector, or another in a test. */
+fun interface CollectorFactory {
+    fun make(record: SendHostRecord, phoneId: String, root: String, indexDir: String, platform: SendPlatform): SendCollectorInterface
+}
+
 /**
  * Takes what the PC has queued for this phone through the Rust core: text and links into the timeline, files into the media store.
- * The core writes a file into [staging] and acknowledges it; [publisher] puts it where the person finds it.
+ * The core writes a file into [staging] and acknowledges it; [placer] puts it where the person finds it, and puts it there later when
+ * the phone has no room now.
  */
 class Receiver(
     private val links: PcLinks,
     private val timeline: Timeline,
-    private val publisher: ReceivedPublisher,
+    private val placer: Placer,
     private val staging: File,
     private val indexDir: File,
     private val platform: SendPlatform,
@@ -45,13 +53,11 @@ class Receiver(
     private val notify: (id: Int, title: String, text: String) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis,
     private val onClip: (ClipContent, String) -> Unit = { _, _ -> },
+    private val collectors: CollectorFactory = CollectorFactory { record, phone, root, index, platform -> SendCollector(record, phone, root, index, platform) },
 ) {
     // The foreground watch and the periodic check could ask for the same item; one at a time per PC keeps them off each other's file.
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val watching = ConcurrentHashMap.newKeySet<String>()
-
-    // Gallery files have no timeline entry of their own; the row is written every 20 files, so the last few are written at the end of an ask.
-    @Volatile private var galleryUnsaved = false
 
     // Said once until a file gets through, as the item is asked for again every little while.
     @Volatile private var fullTold = false
@@ -64,28 +70,24 @@ class Receiver(
         try {
             while (ask(pc, collector, wait, sink)) Unit
         } finally {
-            collector.close()
+            (collector as? AutoCloseable)?.close()
         }
         return sink.taken
     }
 
-    private fun collectorFor(pc: Pc): SendCollector? {
+    private fun collectorFor(pc: Pc): SendCollectorInterface? {
         val record = links.record(links.pc(pc.id) ?: pc) ?: return null
-        return SendCollector(record, phoneId(), staging.path, indexDir.path, platform)
+        return collectors.make(record, phoneId(), staging.path, indexDir.path, platform)
     }
 
-    private suspend fun ask(pc: Pc, collector: SendCollector, wait: Int, sink: Sink): Boolean = locks.getOrPut(pc.id) { Mutex() }.withLock {
+    private suspend fun ask(pc: Pc, collector: SendCollectorInterface, wait: Int, sink: Sink): Boolean = locks.getOrPut(pc.id) { Mutex() }.withLock {
         try {
             collector.collect(wait.coerceAtMost(MAX_OUTBOX_WAIT).toULong(), sink)
         } catch (e: CancellationException) {
             collector.cancel()
             throw e
         } finally {
-            // The gallery row is written every 20 files, so the last few are written here.
-            if (galleryUnsaved) {
-                galleryUnsaved = false
-                timeline.save()
-            }
+            placer.flush()
             runCatching { links.remember(pc, collector.host()) }
         }
     }
@@ -96,6 +98,8 @@ class Receiver(
         try {
             while (true) {
                 coroutineContext.ensureActive()
+                // What an earlier ask could not place, for want of room, goes now.
+                withContext(Dispatchers.IO) { placer.sweep() }
                 val reached = links.awaitReachable(pc) ?: return
                 val collector = collectorFor(pc)
                 if (collector == null) {
@@ -124,7 +128,7 @@ class Receiver(
                 } catch (e: Exception) {
                     delay(5000)
                 } finally {
-                    collector.close()
+                    (collector as? AutoCloseable)?.close()
                 }
             }
         } finally {
@@ -135,7 +139,7 @@ class Receiver(
     private fun storageFull(pc: Pc, reason: String) {
         if (!fullTold) {
             fullTold = true
-            notify("storage-full".hashCode(), pc.name, "This phone cannot save files now ($reason). Files stay queued on ${pc.name} until it can.")
+            notify("storage-full".hashCode(), pc.name, "This phone cannot save files now ($reason). What is not here yet stays on ${pc.name}, and what arrived is saved when there is room.")
         }
     }
 
@@ -173,41 +177,13 @@ class Receiver(
                 }
                 "file" -> {
                     val staged = File(item.path ?: return)
-                    val gallery = item.sourceId != null
-                    val published = try {
-                        publisher.publish(staged, gallery) ?: return
-                    } catch (e: IOException) {
-                        if (isOutOfSpace(e)) storageFull(pc, "no room") else throw e
-                        return
+                    val placed = placer.place(pc.name, staged, item.sourceId != null, item.clip, id, "gallery-from-${pc.id}")
+                    if (placed is Placer.Result.Failed) {
+                        if (placed.full) storageFull(pc, "no room")
+                    } else {
+                        fullTold = false
                     }
-                    fullTold = false
-                    if (published.duplicate) return
-                    if (gallery) galleryReceived(published.size) else fileReceived(id, published, item.clip)
                 }
-            }
-        }
-
-        private fun fileReceived(id: String, published: ReceivedPublisher.Published, clip: Boolean) {
-            timeline.add(
-                TimelineEntry(
-                    id, clock(), Direction.Received, EntryKind.File, pc.name, published.name, state = EntryState.Done,
-                    bytes = published.size, totalBytes = published.size, uri = published.uri, mime = published.mime, clip = clip,
-                ),
-            )
-            timeline.save()
-            notify(id.hashCode(), pc.name, published.name)
-            if (clip) clipContent(EntryKind.File, published.name, published.uri, published.mime)?.let { onClip(it, pc.name) }
-        }
-
-        /** A file from the host's photo library is counted in one row for the host. */
-        private fun galleryReceived(size: Long) {
-            val row = "gallery-from-${pc.id}"
-            val before = timeline.get(row)
-            if (before == null) {
-                timeline.add(TimelineEntry(row, clock(), Direction.Received, EntryKind.Gallery, pc.name, "Photos and videos", state = EntryState.Done, count = 1, bytes = size))
-            } else {
-                timeline.update(row) { it.copy(time = clock(), count = it.count + 1, bytes = it.bytes + size) }
-                if ((before.count + 1) % GALLERY_SAVE_EVERY == 0) timeline.save() else galleryUnsaved = true
             }
         }
 

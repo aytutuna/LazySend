@@ -18,6 +18,7 @@ import com.lazysend.lazysend.transfer.NsdFinder
 import com.lazysend.lazysend.transfer.Notifications
 import com.lazysend.lazysend.transfer.PcCheckWorker
 import com.lazysend.lazysend.transfer.PcLinks
+import com.lazysend.lazysend.transfer.Placer
 import com.lazysend.lazysend.transfer.ReceivedPublisher
 import com.lazysend.lazysend.link.AndroidPlatform
 import com.lazysend.lazysend.host.HostNetworks
@@ -44,10 +45,10 @@ class AppGraph(private val app: Application) {
     val sender = Sender(app, links, timeline, media)
     // The Rust core writes what it receives here, and the publisher moves it into the media store when it is complete.
     private val staging = File(app.noBackupFilesDir, "incoming")
-    private val publisher = ReceivedPublisher(staging, files)
+    private val placer = Placer(staging, ReceivedPublisher(staging, files), timeline, notifications::received, clipper::put)
     private val networks = HostNetworks()
     val receiver = Receiver(
-        links, timeline, publisher, staging, File(app.filesDir, "guest-index"), AndroidPlatform(networks, ::freeBytes), { pcs.phoneId },
+        links, timeline, placer, staging, File(app.filesDir, "guest-index"), AndroidPlatform(networks, ::freeBytes), { pcs.phoneId },
         notifications::received, onClip = clipper::put,
     )
 
@@ -60,7 +61,7 @@ class AppGraph(private val app: Application) {
 
     /** This phone as a host: its id as a host is the id it gives hosts as a guest. */
     val host = HostController(
-        File(app.filesDir, "host"), staging, publisher, timeline, { pcs.phoneId }, ::deviceName, ::freeBytes,
+        File(app.filesDir, "host"), staging, placer, timeline, { pcs.phoneId }, ::deviceName, ::freeBytes,
         {
             val key = HostIdentity.androidKey()
             HostIdentity(File(app.filesDir, "host/cert.der"), key.private, key.public, ::deviceName)
