@@ -422,6 +422,36 @@ final class HostModelTests: XCTestCase {
         XCTAssertTrue(model.timeline.entries.filter { $0.direction == .sent }.allSatisfy { $0.state == .failed })
     }
 
+    /// The Receive screen opens and closes many times (the core opens on the main actor's awaits) while a computer pushes a gallery that the
+    /// sink places from the core's threads: neither may wait for the other.
+    func testTheReceiveScreenOpenedFiftyTimesWhileAGalleryArrivesDoesNotStall() async throws {
+        let pcRoot = fixture.env.support.appendingPathComponent("pc", isDirectory: true)
+        let pc = try LinkService(paths: SendPaths(root: pcRoot.appendingPathComponent("state"), defaultReceiveRoot: pcRoot.appendingPathComponent("received")),
+                                 identity: try HostFixture.identity(), name: "Studio PC", platform: LinkPlatform(addresses: { ["127.0.0.1"] }))
+        pc.router.approvePairingMatching = { _, _ in true }
+        _ = try await pc.start(port: 0)
+        let paired = try await model.pair(try PairingCode.parse(try pc.openPairing(addresses: ["127.0.0.1"]).uri))
+        model.start()
+        let files = pcRoot.appendingPathComponent("files", isDirectory: true)
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        for number in 1...40 {
+            let url = files.appendingPathComponent("IMG_\(number).jpg")
+            try Data(repeating: UInt8(number), count: 4000).write(to: url)
+            _ = try pc.outbox.queueGalleryFile(model.store.phoneId, url: url, mime: "image/jpeg", sourceId: "asset-\(number)", taken: Date(timeIntervalSince1970: 1_615_809_600))
+        }
+        for _ in 1...50 {
+            host.sceneChanged(active: true)
+            host.beginReceiving()
+            await host.settle()
+            host.endReceiving()
+            await host.settle()
+        }
+        let arrived = await fixture.until(timeout: 60) { model.timeline.get("in-gallery-" + paired.id)?.count == 40 }
+        XCTAssertTrue(arrived)
+        model.stopWatching()
+        await pc.stop()
+    }
+
     private func library(count: Int, access: @escaping @Sendable () -> PhotoAccess = { .allowed }) -> PhotoSource {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lazysend-library-" + UUID().uuidString, isDirectory: true)
         return PhotoSource(access: { access() }, items: { skipping in
