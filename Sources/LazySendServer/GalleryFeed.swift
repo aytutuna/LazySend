@@ -196,7 +196,8 @@ public final class GalleryFeed {
                     later[deviceId] = nil
                     continue
                 }
-                if waiting.isEmpty { finish(deviceId) }
+                // Done only once the acknowledgements were seen and their copies removed (the next poll runs this again).
+                if waiting.isEmpty && !outbox.hasUnsettledGalleryItems(deviceId) { finish(deviceId) }
                 return true
             }
             if sent.contains(deviceId, item.sourceId) || waiting.contains(where: { $0.sourceId == item.sourceId }) {

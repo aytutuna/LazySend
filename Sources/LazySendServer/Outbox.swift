@@ -159,6 +159,14 @@ public final class Outbox: @unchecked Sendable {
         if !gone.isEmpty { onChange?() }
     }
 
+    /// Whether items of the gallery for this guest are still counted as waiting by the last look, though the core may have let them go:
+    /// their copies are removed when `poll` finds them gone, so a feed is not finished before that.
+    public func hasUnsettledGalleryItems(_ deviceId: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return known.values.contains { $0.deviceId == deviceId && $0.sourceId != nil }
+    }
+
     /// Finds the items a guest has acknowledged since the last look: they are gone from the queue.
     public func poll() {
         let now = all
