@@ -12,6 +12,7 @@ import com.lazysend.lazysend.data.Timeline
 import com.lazysend.lazysend.transfer.MediaAssets
 import com.lazysend.lazysend.transfer.MediaFiles
 import com.lazysend.lazysend.transfer.Outgoing
+import com.lazysend.lazysend.transfer.Placer
 import com.lazysend.lazysend.transfer.PcLinks
 import com.lazysend.lazysend.transfer.Reach
 import com.lazysend.lazysend.transfer.ReceivedPublisher
@@ -46,8 +47,8 @@ class GuestOnRustTest {
     private val links = PcLinks(pcs, null)
     private val timeline = Timeline(File(dir, "timeline.json"))
     private val staging = File(dir, "staging")
-    private val publisher = ReceivedPublisher(staging, MediaFiles(context))
-    private val receiver = Receiver(links, timeline, publisher, staging, File(dir, "guest-index"), Loopback, { pcs.phoneId }, { _, _, _ -> })
+    private val placer = Placer(staging, ReceivedPublisher(staging, MediaFiles(context)), timeline, { _, _, _ -> }, { _, _ -> })
+    private val receiver = Receiver(links, timeline, placer, staging, File(dir, "guest-index"), Loopback, { pcs.phoneId }, { _, _, _ -> })
     private val sender = Sender(context, links, timeline, MediaAssets(context), outgoing = Outgoing(File(dir, "outgoing")))
 
     @After

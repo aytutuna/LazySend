@@ -12,6 +12,7 @@ import com.lazysend.lazysend.host.HostMigration
 import com.lazysend.lazysend.host.HostNetworks
 import com.lazysend.lazysend.host.HostSubnet
 import com.lazysend.lazysend.transfer.MediaFiles
+import com.lazysend.lazysend.transfer.Placer
 import com.lazysend.lazysend.transfer.ReceivedPublisher
 import java.io.File
 import java.net.InetAddress
@@ -115,7 +116,7 @@ class HostOnRustTest {
         val staging = File(dir, "staging")
         val networks = HostNetworks({ listOf(HostSubnet("wlan0", InetAddress.getByName("127.0.0.1"), 8)) })
         return HostController(
-            File(dir, "host"), staging, ReceivedPublisher(staging, MediaFiles(context)), timeline, { "phone-test-id-1" },
+            File(dir, "host"), staging, Placer(staging, ReceivedPublisher(staging, MediaFiles(context)), timeline, { _, _, _ -> }, { _, _ -> }), timeline, { "phone-test-id-1" },
             { "Pixel" }, { Long.MAX_VALUE / 4 }, { identity("host-cert.der") }, networks = networks, scope = scope,
         )
     }

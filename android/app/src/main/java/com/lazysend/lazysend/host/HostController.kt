@@ -187,6 +187,7 @@ class HostController(
         outbox.attach(opened)
         guests.set(opened.devices().map { it.toGuest() })
         host = opened
+        android.util.Log.i("LazySend", "link core open")
         withContext(Dispatchers.IO) {
             requeueOld()
             placer.sweep(startup = true)
