@@ -132,10 +132,10 @@ jobs:
             bash scripts/android_emulator_checks.sh kit/rust/target/debug/examples/cross
 
   macos:
-    # The link code in LazySendKit and the server in LazySendServer build and are tested on the Mac; their tests run a
-    # TLS server and phones on loopback.
+    # The link layer in LazySendKit and LazySendServer over the Rust core builds and is tested on the Mac; their tests run a
+    # host and guests on loopback.
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
       - name: Select Xcode 26.6
@@ -147,37 +147,8 @@ jobs:
       # DocAligner's corner model goes into LazySendScanModel's bundle, which the scan tests read it from.
       - name: Fetch the corner model
         run: bash scripts/fetch_docaligner.sh
-      - name: LazyKit commit from testdata/link.pin
-        id: kit
-        working-directory: .
-        shell: bash
-        run: |
-          sha=$(bash scripts/link_testdata.sh commit)
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v7
-        with:
-          repository: aytutuna/LazyKit
-          ref: ${{ steps.kit.outputs.sha }}
-          path: kit
-      - name: LazyKit checkout carries the pinned data
-        working-directory: .
-        shell: bash
-        run: bash scripts/link_testdata.sh kit kit
-      - name: Rust link core through its Swift bindings
-        run: bash scripts/rust_link_swift.sh kit
-      # The Swift host, phone client and the Mac's guest against the Rust core, both ways. The example is required, and the log is
-      # checked for the four tests, so a run that finds none (or skips them) fails.
-      - name: Rust cross example
-        working-directory: kit/rust
-        run: cargo build --locked -p lazy-send-link --example cross
-      - name: Swift against the Rust core
-        shell: bash
-        env:
-          LAZY_CROSS_REQUIRED: '1'
-          LAZY_CROSS_CLI: ${{ github.workspace }}/kit/rust/target/debug/examples/cross
-        run: |
-          swift test --filter LazySendServerTests.RustCrossTests 2>&1 | tee "$RUNNER_TEMP/cross.log"
-          grep -Eq "Executed 4 tests, with 0 failures" "$RUNNER_TEMP/cross.log"
+      # The XCFramework of the link core and its Swift bindings, which every Swift target of the package loads.
+      - uses: ./.github/actions/rust-link-apple
       - name: Test LazySendKit
         run: swift test --filter LazySendKitTests
       - name: Test LazySendServer
@@ -208,11 +179,12 @@ jobs:
     # entitlements in the binary; the upload workflow signs it for real.
     needs: macos
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - name: Select Xcode 26.6
         run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - uses: ./.github/actions/rust-link-apple
       - name: Install XcodeGen
         env:
           XCODEGEN_VERSION: 2.46.0
@@ -277,6 +249,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Select Xcode 26.6
         run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - uses: ./.github/actions/rust-link-apple
       - name: Pick the simulator
         id: simulator
         env:
