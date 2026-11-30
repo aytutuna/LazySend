@@ -85,7 +85,7 @@ class HostControllerTest {
         val controller = controller()
         waitFor("guests removed") { core.removed == listOf("guest-0001") }
         waitFor("the list") { controller.core.guests.guests.value.isEmpty() }
-        assertEquals(hex(sha256(keys.public.encoded)), File(dir, "host/fingerprint.txt").readText().trim())
+        waitFor("the new fingerprint kept") { File(dir, "host/fingerprint.txt").readText().trim() == hex(sha256(keys.public.encoded)) }
     }
 
     @Test
