@@ -1,5 +1,6 @@
 import Foundation
 import LazyLinkFfi
+import Security
 import XCTest
 @testable import LazySendKit
 @testable import LazySendServer
@@ -36,6 +37,21 @@ final class LinkServiceTests: XCTestCase {
         XCTAssertEqual(harness.service.fingerprint, SpkiFingerprint.of(der))
         let code = try harness.pairingCode()
         XCTAssertEqual(code.pin, SpkiFingerprint.of(der))
+    }
+
+    func testTheSignerSignsForTheCertificatesKeyAndTheProbeAcceptsIt() throws {
+        let identity = try Harness.identity()
+        var key: SecKey?
+        XCTAssertEqual(SecIdentityCopyPrivateKey(identity, &key), errSecSuccess)
+        var certificate: SecCertificate?
+        XCTAssertEqual(SecIdentityCopyCertificate(identity, &certificate), errSecSuccess)
+        let signer = KeychainSigner(key: try XCTUnwrap(key))
+        let message = Data("one handshake".utf8)
+        let signature = try signer.sign(message: message)
+        XCTAssertTrue(SecKeyVerifySignature(try XCTUnwrap(SecCertificateCopyKey(try XCTUnwrap(certificate))), .ecdsaSignatureMessageX962SHA256,
+                                            message as CFData, signature as CFData, nil))
+        let made = try HostIdentity.make(identity)
+        XCTAssertEqual(made.fingerprint(), SpkiFingerprint.of(try XCTUnwrap(SelfSignedCertificate.der(of: identity))))
     }
 
     func testAGuestPinnedToTheOldFingerprintStillPairsAfterARestart() async throws {
