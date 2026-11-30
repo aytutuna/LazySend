@@ -18,7 +18,7 @@ if [ "$(cat "$out/built-from" 2>/dev/null)" = "$state" ] && [ -d "$out/LazyLinkF
 fi
 
 set -a
-. <(bash "$kit/rust/scripts/build-env.sh")
+eval "$(bash "$kit/rust/scripts/build-env.sh")"
 set +a
 
 targets="aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin"
