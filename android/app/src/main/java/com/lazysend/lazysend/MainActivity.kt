@@ -259,12 +259,18 @@ class MainActivity : ComponentActivity() {
                                 onCopy = { copy(it) },
                                 onOpen = { open(it) },
                             ),
+                            localNetworkDenied = localNetworkDenied,
+                            onAllowNetwork = { permissions.launch(arrayOf(LOCAL_NETWORK)) },
+                            onNetworkSettings = { openAppSettings() },
                         )
                         Screen.Pair -> PairScreen(
                             pair,
                             onCode = model::pair,
                             onRetry = model::startPairing,
                             onBack = { screen = Screen.Main },
+                            localNetworkDenied = localNetworkDenied,
+                            onAllowNetwork = { permissions.launch(arrayOf(LOCAL_NETWORK)) },
+                            onNetworkSettings = { openAppSettings() },
                         )
                         Screen.Receive -> ReceiveScreen(
                             receive,
@@ -274,6 +280,7 @@ class MainActivity : ComponentActivity() {
                             onNewCode = model::newCode,
                             localNetworkDenied = localNetworkDenied,
                             onAllowNetwork = { permissions.launch(arrayOf(LOCAL_NETWORK)) },
+                            onNetworkSettings = { openAppSettings() },
                             onStop = {
                                 model.stopReceiving()
                                 goMain()
@@ -309,6 +316,11 @@ class MainActivity : ComponentActivity() {
     // From Android 17 other devices on the network reach this phone only with the local network permission.
     private var localNetworkDenied by mutableStateOf(false)
 
+    // When the system no longer shows its question, the person turns the permission on in the settings of the app.
+    private fun openAppSettings() {
+        startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+    }
+
     private fun share(text: String) {
         startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null))
     }
@@ -336,7 +348,10 @@ class MainActivity : ComponentActivity() {
         const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
 
         fun isLocalNetworkDenied(context: Context) =
-            Build.VERSION.SDK_INT >= 37 && ContextCompat.checkSelfPermission(context, LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
+            localNetworkDenied(Build.VERSION.SDK_INT, ContextCompat.checkSelfPermission(context, LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED)
+
+        /** Only Android 17 and later ask; older systems let every app reach the local network. */
+        fun localNetworkDenied(sdk: Int, granted: Boolean) = sdk >= 37 && !granted
 
         fun photoPermissionList(): Array<String> = when {
             Build.VERSION.SDK_INT >= 34 -> arrayOf(

@@ -78,6 +78,7 @@
     <string name="receive_closed">Çok fazla yanlış kod denendiği için bu kod kapatıldı.</string>
     <string name="receive_new_code">Yeni kod al</string>
     <string name="receive_local_network">Ağınızdaki cihazlara erişim kapalı, bu yüzden diğer cihazlar bu telefona ulaşamıyor. İzin verip tekrar deneyin.</string>
+    <string name="local_network_off">Ağınızdaki cihazlara erişim kapalı, bu yüzden bu telefon bilgisayarlarınızla eşleşemiyor, onlara gönderemiyor ve onlar tarafından bulunamıyor. Lazy Send\'i kullanmak için izin verin.</string>
     <string name="receive_no_network">Diğer cihazların bu telefona ulaşabilmesi için Wi-Fi\'ye bağlanın ya da USB bağlantısı takın.</string>
     <string name="receive_paired_title">Bu telefonla eşleşti</string>
     <string name="approve_title">%1$s ile eşleştirilsin mi?</string>

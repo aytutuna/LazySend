@@ -79,16 +79,19 @@ class MainActions(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScreen(state: MainState, actions: MainActions) {
+fun MainScreen(state: MainState, actions: MainActions, localNetworkDenied: Boolean = false, onAllowNetwork: () -> Unit = {}, onNetworkSettings: () -> Unit = {}) {
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.app_name)) },
-                actions = {
-                    TextButton(onClick = actions.onReceive) { Text(stringResource(R.string.receive)) }
-                    if (state.pcs.isNotEmpty()) TextButton(onClick = actions.onPcs) { Text(stringResource(R.string.paired_pcs)) }
-                },
-            )
+            Column {
+                TopAppBar(
+                    title = { Text(stringResource(R.string.app_name)) },
+                    actions = {
+                        TextButton(onClick = actions.onReceive) { Text(stringResource(R.string.receive)) }
+                        if (state.pcs.isNotEmpty()) TextButton(onClick = actions.onPcs) { Text(stringResource(R.string.paired_pcs)) }
+                    },
+                )
+                LocalNetworkNotice(localNetworkDenied, onAllowNetwork, onNetworkSettings)
+            }
         },
     ) { padding ->
         if (state.pcs.isEmpty()) {

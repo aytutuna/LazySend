@@ -78,6 +78,7 @@
     <string name="receive_closed">Too many wrong codes were tried, so this code was closed.</string>
     <string name="receive_new_code">Get a new code</string>
     <string name="receive_local_network">Access to devices on your network is off, so other devices cannot reach this phone. Allow it, then try again.</string>
+    <string name="local_network_off">Access to devices on your network is off, so this phone cannot pair with your computers, send to them or be found by them. Allow it to use Lazy Send.</string>
     <string name="receive_no_network">Connect to Wi-Fi or plug in a USB tether, so other devices can reach this phone.</string>
     <string name="receive_paired_title">Paired with this phone</string>
     <string name="approve_title">Pair with %1$s?</string>

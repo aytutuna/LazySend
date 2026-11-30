@@ -53,6 +53,7 @@ fun ReceiveScreen(
     onBack: () -> Unit,
     localNetworkDenied: Boolean = false,
     onAllowNetwork: () -> Unit = {},
+    onNetworkSettings: () -> Unit = {},
 ) {
     Scaffold(
         topBar = {
@@ -70,7 +71,10 @@ fun ReceiveScreen(
             val host = ui.host
             if (localNetworkDenied) {
                 Text(stringResource(R.string.receive_local_network), color = MaterialTheme.colorScheme.error)
-                Button(onClick = onAllowNetwork) { Text(stringResource(R.string.allow)) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onAllowNetwork) { Text(stringResource(R.string.allow)) }
+                    OutlinedButton(onClick = onNetworkSettings) { Text(stringResource(R.string.open_settings)) }
+                }
             }
             val pairing = host.pairing
             when {

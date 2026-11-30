@@ -67,10 +67,22 @@ sealed interface PairUi {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PairScreen(state: PairUi, onCode: (String, String?) -> Unit, onRetry: () -> Unit, onBack: () -> Unit, scanner: Boolean = true) {
+fun PairScreen(
+    state: PairUi,
+    onCode: (String, String?) -> Unit,
+    onRetry: () -> Unit,
+    onBack: () -> Unit,
+    scanner: Boolean = true,
+    localNetworkDenied: Boolean = false,
+    onAllowNetwork: () -> Unit = {},
+    onNetworkSettings: () -> Unit = {},
+) {
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text(stringResource(R.string.pair_title)) }, navigationIcon = { TextButton(onClick = onBack) { Text(stringResource(R.string.back)) } })
+            Column {
+                TopAppBar(title = { Text(stringResource(R.string.pair_title)) }, navigationIcon = { TextButton(onClick = onBack) { Text(stringResource(R.string.back)) } })
+                LocalNetworkNotice(localNetworkDenied, onAllowNetwork, onNetworkSettings)
+            }
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
