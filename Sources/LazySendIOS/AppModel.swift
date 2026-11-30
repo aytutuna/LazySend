@@ -441,11 +441,14 @@ final class AppModel: ObservableObject {
     // The library's id is kept so the gallery sync does not send the photo again.
     private func addToPhotos(_ photo: Data) {
         let saved = self.saved
+        let placeholder = PlaceholderId()
         PHPhotoLibrary.shared().performChanges({
             let request = PHAssetCreationRequest.forAsset()
             request.addResource(with: .photo, data: photo, options: nil)
-            if let id = request.placeholderForCreatedAsset?.localIdentifier { saved.insert(id) }
-        }, completionHandler: nil)
+            placeholder.id = request.placeholderForCreatedAsset?.localIdentifier
+        }, completionHandler: { done, _ in
+            if done, let id = placeholder.id { saved.insert(id) }
+        })
     }
 
     func sendNote(_ text: String, to pc: PairedPc, clip: Bool? = nil, at: Date = Date()) throws {

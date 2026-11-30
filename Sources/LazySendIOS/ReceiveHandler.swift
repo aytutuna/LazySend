@@ -11,6 +11,10 @@ import UniformTypeIdentifiers
 /// moved to where the person finds it first, so what is acknowledged is saved. A file that cannot be moved stays in staging and is moved on
 /// the next try. Files from the computer's photo library keep their `<computer name>/Gallery/YYYY-MM/` folders and show as one row for the
 /// computer.
+final class PlaceholderId: @unchecked Sendable {
+    var id: String?
+}
+
 final class ReceiveHandler: SendCollectSink, @unchecked Sendable {
     private let pcId: String
     private let pcName: String
@@ -219,12 +223,16 @@ final class ReceiveHandler: SendCollectSink, @unchecked Sendable {
         let isVideo = mime?.hasPrefix("video/") == true || type?.conforms(to: .movie) == true
         let isImage = mime?.hasPrefix("image/") == true || type?.conforms(to: .image) == true
         guard isVideo || isImage else { return }
+        // The id is kept only once the library has the asset, so a refused save is tried again by the gallery sync.
+        let placeholder = PlaceholderId()
         PHPhotoLibrary.shared().performChanges({
             let request = isVideo ? PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
                                   : PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: url)
             if let taken = taken { request?.creationDate = taken }
-            if let id = request?.placeholderForCreatedAsset?.localIdentifier { saved.insert(id) }
-        }, completionHandler: nil)
+            placeholder.id = request?.placeholderForCreatedAsset?.localIdentifier
+        }, completionHandler: { done, _ in
+            if done, let id = placeholder.id { saved.insert(id) }
+        })
     }
 
     static func unique(_ name: String, taken: (String) -> Bool) -> String {
