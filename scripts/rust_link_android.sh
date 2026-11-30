@@ -10,7 +10,11 @@ mode="${1:?usage: rust_link_android.sh build|test <LazyKit checkout>}"
 kit="$(cd "${2:?usage: rust_link_android.sh build|test <LazyKit checkout>}" && pwd)"
 out="$root/.scratch/rust-link-android"
 
-if [ "$mode" != "test" ] || [ ! -d "$out/jniLibs" ]; then
+# What was built is noted with the commit of the checkout, so a library built from another commit, or from changes not committed, is built again.
+state="$(git -C "$kit" rev-parse HEAD)"
+if [ -n "$(git -C "$kit" status --porcelain -- rust)" ]; then state="$state-dirty-$(date +%s)"; fi
+
+if [ "$mode" != "test" ] || [ ! -d "$out/jniLibs" ] || [ "$(cat "$out/built-from" 2>/dev/null)" != "$state" ]; then
   rm -rf "$out"
   mkdir -p "$out"
   cd "$kit/rust"
@@ -18,6 +22,7 @@ if [ "$mode" != "test" ] || [ ! -d "$out/jniLibs" ]; then
   cargo run --locked -q -p uniffi-bindgen -- generate --library "$out/jniLibs/arm64-v8a/liblazy_link_ffi.so" --language kotlin --out-dir "$out/kotlin" --no-format
   mkdir -p "$out/assets/licenses"
   cp "$kit/THIRD-PARTY-NOTICES.txt" "$out/assets/licenses/RUST-THIRD-PARTY-NOTICES.txt"
+  echo "$state" > "$out/built-from"
 fi
 
 if [ "$mode" = "test" ]; then

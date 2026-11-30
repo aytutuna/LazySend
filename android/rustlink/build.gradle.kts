@@ -4,9 +4,15 @@ plugins {
 
 // The generated Kotlin (kotlin/) and the cargo-ndk output (jniLibs/) of scripts/rust_link_android.sh; -Plazysend.rustLink names another folder.
 val rustLink = file(providers.gradleProperty("lazysend.rustLink").orElse(rootDir.resolve("../.scratch/rust-link-android").path).get())
-if (!rustLink.resolve("kotlin").isDirectory) {
-    throw GradleException("The Rust link core is not built: run scripts/rust_link_android.sh build <LazyKit checkout>")
+// A build that is not asked for anything (an IDE sync, `gradlew tasks`) still configures; the tasks that need the core fail without it.
+val checkRustLink = tasks.register("checkRustLink") {
+    doFirst {
+        if (!rustLink.resolve("kotlin").isDirectory) {
+            throw GradleException("The Rust link core is not built: run scripts/rust_link_android.sh build <LazyKit checkout>")
+        }
+    }
 }
+tasks.configureEach { if (name == "preBuild") dependsOn(checkRustLink) }
 
 android {
     namespace = "com.lazysend.rustlink"
