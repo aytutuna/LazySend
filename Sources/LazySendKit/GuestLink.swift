@@ -46,15 +46,15 @@ public final class GuestLink: @unchecked Sendable {
         }
     }
 
-    /// A text or a link (what `ItemRequest.note` made of it). The core names the send itself, so a retry from a row after a restart is a new send.
+    /// A text or a link (what `ItemRequest.note` made of it). The send id of the note names the send, so the same row sent again after a restart is stored once.
     @discardableResult
     public func send(_ note: ItemRequest, to pc: PairedPc) async throws -> Bool {
         let clip = note.clip == true
         let state = try await withSession(pc) { session in
             if note.kind == "link", let url = note.url {
-                return try await session.sendLink(url: url, clip: clip)
+                return try await session.sendLinkAs(url: url, clip: clip, sendId: note.sendId)
             }
-            return try await session.sendText(text: note.text ?? "", clip: clip)
+            return try await session.sendTextAs(text: note.text ?? "", clip: clip, sendId: note.sendId)
         }
         return state.duplicate
     }

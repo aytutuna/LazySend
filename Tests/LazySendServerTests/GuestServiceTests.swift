@@ -417,6 +417,15 @@ final class GuestServiceTests: XCTestCase {
     }
 
 
+    func testARepeatedTextFromTheGuestIsStoredOnce() async throws {
+        let pc = try await pairGuest()
+        var note = try ItemRequest.note("said once")
+        note.sendId = newSendId()
+        try await fixture.guest.send(note, to: pc.id)
+        try await fixture.guest.send(note, to: pc.id)
+        XCTAssertEqual(harness.service.receivedItems.map(\.text), ["said once"])
+    }
+
     func testNoMoreThanSixteenComputersAreKept() async throws {
         for index in 0..<GuestService.maxHosts {
             let pc = PairedPc(id: String(format: "other-host-%04d", index), name: "Host \(index)",
