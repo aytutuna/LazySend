@@ -37,6 +37,10 @@ class FakeSession(private val record: SendHostRecord) : SendSessionInterface {
     override suspend fun sendLink(url: String, clip: Boolean): SendItemState = SendItemState("l", 0uL, true, false).also { texts += url }
 
     override suspend fun sendText(text: String, clip: Boolean): SendItemState = SendItemState("t", 0uL, true, false).also { texts += text }
+
+    override suspend fun sendLinkAs(url: String, clip: Boolean, sendId: String?): SendItemState = sendLink(url, clip)
+
+    override suspend fun sendTextAs(text: String, clip: Boolean, sendId: String?): SendItemState = sendText(text, clip)
 }
 
 /** A collector that does what a test says each time it is asked, and nothing once the asks are used up. */
