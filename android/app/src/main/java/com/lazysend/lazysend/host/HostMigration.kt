@@ -21,14 +21,34 @@ private class OldGuest(
     val lastSeen: Long? = null,
 )
 
+// What the Kotlin host had queued for its guests; a file is a copy under outgoing/.
+@Serializable
+private class OldItem(
+    val id: String,
+    val deviceId: String,
+    val kind: String,
+    val text: String? = null,
+    val url: String? = null,
+    val path: String? = null,
+    val name: String? = null,
+    val size: Long? = null,
+    val mime: String? = null,
+    val sourceId: String? = null,
+    val taken: Long? = null,
+    val clip: Boolean = false,
+)
+
+@Serializable
+private class OldOutbox(val items: List<OldItem> = emptyList())
+
 @Serializable
 private class Devices(val desktopId: String, val devices: List<OldGuest>)
 
 /**
  * Takes what the Kotlin host kept (its guests, with this phone's id as a host, and the library ids it had received) into the Rust
  * core's folder, so a guest that paired before still holds a secret the core accepts. It runs once: migrated.txt in the Rust folder is
- * written last. Unfinished receives and the queue are not taken over: the half-written files are deleted through [discard] and the
- * guests send them again.
+ * written last. Unfinished receives are not taken over: the half-written files are deleted through [discard] and the guests send them
+ * again. What was queued for the guests is kept in old-outbox.json, with its copies, until [requeue] has put it in the core's queue.
  */
 object HostMigration {
     fun toRust(old: File, rust: File, hostId: String, discard: (String) -> Unit = {}) {
@@ -47,8 +67,39 @@ object HostMigration {
                 if (record["done"]?.jsonPrimitive?.content != "true") record["uri"]?.jsonPrimitive?.content?.takeIf { it.isNotEmpty() }?.let(discard)
             }
         }
-        File(old, "outgoing").deleteRecursively()
+        File(old, "outbox.json").takeIf { it.exists() }?.copyTo(File(rust, "old-outbox.json"), overwrite = true)
         marker.writeAtomically("1")
+    }
+
+    /** What became of one item of the old queue: its new item, or why it was not kept. */
+    class Requeued(val oldId: String, val deviceId: String, val item: OutboxItem?, val why: String?)
+
+    /**
+     * Queues again, in the core's queue, what the Kotlin host had waiting for its guests, and then deletes the old queue and its copies.
+     * Call it once the core is open; [outbox] is the one that queues for it.
+     */
+    fun requeue(old: File, rust: File, outbox: Outbox, guests: Set<String>): List<Requeued> {
+        val list = File(rust, "old-outbox.json")
+        if (!list.exists()) return emptyList()
+        val done = loadJson(list) { OldOutbox() }.items.map { it ->
+            if (it.deviceId !in guests) return@map Requeued(it.id, it.deviceId, null, "That device is not paired any more.")
+            try {
+                val queued = when (it.kind) {
+                    "text" -> outbox.queueText(it.deviceId, it.text.orEmpty(), it.clip)
+                    "link" -> outbox.queueLink(it.deviceId, it.url.orEmpty(), it.clip)
+                    else -> {
+                        val copy = File(it.path ?: throw java.io.IOException("The copy is gone."))
+                        outbox.queueFile(it.deviceId, it.name ?: "file", it.mime, it.size, it.sourceId, it.taken, it.clip) { copy.inputStream() }
+                    }
+                }
+                Requeued(it.id, it.deviceId, queued, null)
+            } catch (e: Exception) {
+                Requeued(it.id, it.deviceId, null, e.message ?: "Not queued again.")
+            }
+        }
+        File(old, "outgoing").deleteRecursively()
+        list.delete()
+        return done
     }
 
     /** The guests the core holds, read from its file. */

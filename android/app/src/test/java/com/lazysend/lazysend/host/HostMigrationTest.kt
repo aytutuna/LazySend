@@ -44,12 +44,9 @@ class HostMigrationTest {
         File(old, "incoming").mkdirs()
         File(old, "incoming/one.json").writeText("""{"id":"one","uri":"content://media/1","done":false}""")
         File(old, "incoming/two.json").writeText("""{"id":"two","uri":"content://media/2","done":true}""")
-        File(old, "outgoing").mkdirs()
-        File(old, "outgoing/copy").writeText("x")
         val discarded = ArrayList<String>()
         HostMigration.toRust(old, rust, "phone-id-0001", discarded::add)
         assertEquals(listOf("content://media/1"), discarded)
-        assertFalse(File(old, "outgoing").exists())
     }
 
     @Test
@@ -59,5 +56,30 @@ class HostMigrationTest {
         File(rust, "devices.json").writeText("""{"desktopId":"phone-id-0001","devices":[]}""")
         HostMigration.toRust(old, rust, "phone-id-0001")
         assertTrue(HostMigration.guestsIn(rust).isEmpty())
+    }
+
+    @Test
+    fun whatWasQueuedForAGuestIsQueuedAgainWithItsFile() {
+        val copy = File(old, "outgoing/copy1").also { it.parentFile.mkdirs(); it.writeText("filecontent") }
+        val path = copy.path.replace("\\", "/")
+        File(old, "outbox.json").writeText(
+            """{"items":[
+            {"id":"t1","deviceId":"guest-0001","kind":"text","text":"hello","queued":1},
+            {"id":"l1","deviceId":"guest-0001","kind":"link","url":"https://example.com","queued":2},
+            {"id":"f1","deviceId":"guest-0001","kind":"file","path":"$path","name":"a.txt","size":11,"mime":"text/plain","queued":3},
+            {"id":"g1","deviceId":"gone-0001","kind":"text","text":"for nobody","queued":4},
+            {"id":"m1","deviceId":"guest-0001","kind":"file","path":"/no/such/copy","name":"b.txt","queued":5}]}""",
+        )
+        HostMigration.toRust(old, rust, "phone-id-0001")
+        val core = FakeHost("guest-0001")
+        val outbox = Outbox(File(old, "outgoing-copies")).also { it.attach(core) }
+        val back = HostMigration.requeue(old, rust, outbox, setOf("guest-0001"))
+        assertEquals(listOf("t1", "l1", "f1", "g1", "m1"), back.map { it.oldId })
+        assertEquals(listOf(true, true, true, false, false), back.map { it.item != null })
+        assertEquals("That device is not paired any more.", back[3].why)
+        assertEquals(listOf("text", "link", "file"), core.pending("guest-0001").map { it.kind })
+        assertEquals("filecontent", File(core.pending("guest-0001")[2].path!!).readText())
+        assertFalse(File(old, "outgoing").exists())
+        assertTrue(HostMigration.requeue(old, rust, outbox, setOf("guest-0001")).isEmpty())
     }
 }
