@@ -149,10 +149,22 @@ jobs:
         run: bash scripts/fetch_docaligner.sh
       # The XCFramework of the link core and its Swift bindings, which every Swift target of the package loads.
       - uses: ./.github/actions/rust-link-apple
+      # The link tests run a host and guests of the core on loopback. The logs are checked for their suites, so a filter that finds
+      # nothing (or a run that skips them) fails instead of passing with no tests.
       - name: Test LazySendKit
-        run: swift test --filter LazySendKitTests
+        shell: bash
+        run: |
+          set -o pipefail
+          swift test --filter LazySendKitTests 2>&1 | tee "$RUNNER_TEMP/kit.log"
+          grep -q "Test Suite 'GuestLinkTests' passed" "$RUNNER_TEMP/kit.log"
       - name: Test LazySendServer
-        run: swift test --filter LazySendServerTests
+        shell: bash
+        run: |
+          set -o pipefail
+          swift test --filter LazySendServerTests 2>&1 | tee "$RUNNER_TEMP/server.log"
+          for suite in GuestServiceTests LinkServiceTests StateMigrationTests; do
+            grep -q "Test Suite '$suite' passed" "$RUNNER_TEMP/server.log"
+          done
       # The iPhone scan mode's page pipeline, and the corner model on the page photos in Tests/LazySendScanModelTests.
       - name: Test LazySendScan
         run: swift test --filter LazySendScanTests
