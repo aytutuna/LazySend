@@ -30,6 +30,22 @@ class Outgoing(private val folder: File) {
     private val list = File(folder, "list.json")
     private var sends: List<OutgoingSend> = runCatching { LinkJson.decodeFromString<List<OutgoingSend>>(list.readText()) }.getOrDefault(emptyList())
 
+    init {
+        sends.forEach(::upgrade)
+    }
+
+    // A copy kept by an earlier build is a file named by the send's id; it moves to a folder of that name, under the file's own name. A
+    // move that stopped half way left it under a temporary name, which is picked up again here.
+    private fun upgrade(send: OutgoingSend) {
+        val old = File(folder, send.id)
+        val moving = File(folder, send.id + ".moving")
+        if (old.isFile && !old.renameTo(moving)) return
+        if (!moving.isFile) return
+        val target = file(send)
+        target.parentFile!!.mkdirs()
+        if (!moving.renameTo(target)) moving.delete()
+    }
+
     @get:Synchronized
     val pending: List<OutgoingSend> get() = sends
 
