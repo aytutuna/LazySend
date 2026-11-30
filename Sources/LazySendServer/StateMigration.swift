@@ -116,4 +116,27 @@ public enum StateMigration {
             try fm.moveItem(at: temp, to: url)
         }
     }
+
+    /// The records of files still coming in keep the absolute folder they go to, and the container of an iPhone app can move between
+    /// launches. A record whose folder is not there is moved to the same place under `receiveRoot` when its path runs through a folder of
+    /// that name (Documents), and dropped otherwise, so the guest sends the file again instead of the core writing into a path that is gone.
+    static func relocateIncoming(in rust: URL, receiveRoot: URL) {
+        let fm = FileManager.default
+        let folder = rust.appendingPathComponent("incoming", isDirectory: true)
+        let anchor = receiveRoot.lastPathComponent
+        for name in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasSuffix(".json") {
+            let file = folder.appendingPathComponent(name)
+            guard var record = read(file), record["done"] as? Bool != true, let directory = record["directory"] as? String,
+                  !fm.fileExists(atPath: directory) else { continue }
+            let parts = directory.split(separator: "/").map(String.init)
+            guard let at = parts.lastIndex(of: anchor) else {
+                try? fm.removeItem(at: file)
+                continue
+            }
+            let moved = parts[(at + 1)...].reduce(receiveRoot) { $0.appendingPathComponent($1, isDirectory: true) }
+            record["directory"] = moved.path
+            if let path = record["path"] as? String { record["path"] = moved.appendingPathComponent((path as NSString).lastPathComponent).path }
+            if let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]) { try? write(data, to: file) }
+        }
+    }
 }

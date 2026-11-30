@@ -151,4 +151,23 @@ final class StateMigrationTests: XCTestCase {
         let item = try XCTUnwrap((try read(paths.rustDirectory.appendingPathComponent("outbox.json"))["items"] as? [[String: Any]])?.first)
         XCTAssertEqual(item["path"] as? String, copy.path)
     }
+
+    func testFilesStillComingInFollowTheContainerOrAreDropped() throws {
+        let documents = root.appendingPathComponent("NEW/Documents", isDirectory: true)
+        try FileManager.default.createDirectory(at: documents.appendingPathComponent("Pixel"), withIntermediateDirectories: true)
+        let incoming = paths.rustDirectory.appendingPathComponent("incoming")
+        try write("""
+        {"id": "item-0001", "directory": "/var/mobile/Containers/Data/OLD/Documents/Pixel", "done": false, "size": 5}
+        """, to: incoming.appendingPathComponent("item-0001.json"))
+        try write("""
+        {"id": "item-0002", "directory": "/somewhere/else/Pixel", "done": false, "size": 5}
+        """, to: incoming.appendingPathComponent("item-0002.json"))
+        try write("""
+        {"id": "item-0003", "directory": "/gone/Documents/Pixel", "done": true, "path": "/gone/Documents/Pixel/a.txt"}
+        """, to: incoming.appendingPathComponent("item-0003.json"))
+        StateMigration.relocateIncoming(in: paths.rustDirectory, receiveRoot: documents)
+        XCTAssertEqual(try read(incoming.appendingPathComponent("item-0001.json"))["directory"] as? String, documents.appendingPathComponent("Pixel").path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: incoming.appendingPathComponent("item-0002.json").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: incoming.appendingPathComponent("item-0003.json").path))
+    }
 }
