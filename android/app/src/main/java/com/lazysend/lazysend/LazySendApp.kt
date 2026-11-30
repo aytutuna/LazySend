@@ -12,6 +12,7 @@ import com.lazysend.lazysend.host.HostAdvertiser
 import com.lazysend.lazysend.host.HostController
 import com.lazysend.lazysend.host.HostIdentity
 import com.lazysend.lazysend.scan.CornerModels
+import com.lazysend.lazysend.transfer.AssetFiles
 import com.lazysend.lazysend.transfer.Clipper
 import com.lazysend.lazysend.transfer.MediaAssets
 import com.lazysend.lazysend.transfer.NsdFinder
@@ -42,7 +43,9 @@ class AppGraph(private val app: Application) {
     private val clipper = Clipper(app)
     val links = PcLinks(pcs, NsdFinder(app))
     private val media = MediaAssets(app)
-    val sender = Sender(app, links, timeline, media)
+    // A copy left by a send that was cut off is no use to anyone.
+    private val assetFiles = AssetFiles(app).also { it.clearCopies() }
+    val sender = Sender(app, links, timeline, media, library = assetFiles)
     // The Rust core writes what it receives here, and the publisher moves it into the media store when it is complete.
     private val staging = File(app.noBackupFilesDir, "incoming")
     private val placer = Placer(staging, ReceivedPublisher(staging, files), timeline, notifications::received, clipper::put)

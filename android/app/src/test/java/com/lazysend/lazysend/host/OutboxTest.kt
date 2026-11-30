@@ -113,6 +113,22 @@ class OutboxTest {
     }
 
     @Test
+    fun anItemAGuestTookAtOnceWasStillQueuedAndIsAcknowledgedByTheNextPoll() {
+        val inner = FakeHost("guest-0001")
+        var quick = true
+        val host = object : SendHostInterface by inner {
+            override fun findPending(deviceId: String, id: String) = if (quick) null else inner.findPending(deviceId, id)
+        }
+        val taken = Outbox(dir).also { it.attach(host); it.addListener { item -> acknowledged += item } }
+        val item = taken.queueText("guest-0001", "quick")
+        assertEquals("text", item.kind)
+        inner.acknowledge("guest-0001", item.id)
+        quick = false
+        taken.poll()
+        assertEquals(listOf(item.id), acknowledged.map { it.id })
+    }
+
+    @Test
     fun aRefusalOfTheCoreIsTheReasonItGives() {
         val refusing = object : SendHostInterface by FakeHost("guest-0001") {
             override fun queueText(deviceId: String, text: String, clip: Boolean): String = throw SendFailure.Invalid("TooLong")

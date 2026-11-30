@@ -56,10 +56,12 @@ class Outbox(
     }
 
     /** The core is open: what it still holds from an earlier run is known, and a copy nothing points to is left from a process that died. */
+    @Synchronized
     fun attach(opened: SendHostInterface) {
-        host = opened
         val items = opened.devices().flatMap { d -> opened.pending(d.id).map { it.toItem() } }
-        synchronized(this) { items.forEach { known[it.id] = it } }
+        items.forEach { known[it.id] = it }
+        // Opened for use only once what it holds is known, so nothing queued meanwhile is taken for an earlier run's.
+        host = opened
         val kept = items.mapNotNull { it.path }.map { File(it).parentFile?.path }.toSet()
         copies.listFiles()?.filter { it.path !in kept }?.forEach { it.deleteRecursively() }
     }
@@ -75,17 +77,18 @@ class Outbox(
     @Synchronized
     fun find(deviceId: String, id: String): OutboxItem? = known[id]?.takeIf { it.deviceId == deviceId }
 
-    fun queueText(deviceId: String, text: String, clip: Boolean = false): OutboxItem = queued(deviceId) { core().queueText(deviceId, text, clip) }
+    fun queueText(deviceId: String, text: String, clip: Boolean = false): OutboxItem = queued(deviceId, "text") { core().queueText(deviceId, text, clip) }
 
-    fun queueLink(deviceId: String, url: String, clip: Boolean = false): OutboxItem = queued(deviceId) { core().queueLink(deviceId, url, clip) }
+    fun queueLink(deviceId: String, url: String, clip: Boolean = false): OutboxItem = queued(deviceId, "link") { core().queueLink(deviceId, url, clip) }
 
-    private fun queued(deviceId: String, queue: () -> String): OutboxItem {
+    private fun queued(deviceId: String, kind: String, path: String? = null, queue: () -> String): OutboxItem {
         val id = try {
             queue()
         } catch (e: SendFailure.Invalid) {
             throw if (e.reason == "Full") OutboxFullException() else IllegalArgumentException(e.reason)
         }
-        val item = core().findPending(deviceId, id)?.toItem() ?: throw IllegalStateException("The item left the queue before it could be read.")
+        // A guest that is quick may have taken it already; it was queued all the same, and the next poll finds it gone.
+        val item = core().findPending(deviceId, id)?.toItem() ?: OutboxItem(id, deviceId, kind, path = path, queued = 0)
         synchronized(this) { known[id] = item }
         return item
     }
@@ -114,7 +117,7 @@ class Outbox(
         folder.mkdirs()
         try {
             open().use { input -> copy.outputStream().use { input.copyTo(it) } }
-            return queued(deviceId) { core.queueFile(deviceId, copy.path, mime, sourceId, taken, clip) }
+            return queued(deviceId, "file", copy.path) { core.queueFile(deviceId, copy.path, mime, sourceId, taken, clip) }
         } catch (e: Exception) {
             folder.deleteRecursively()
             throw e
