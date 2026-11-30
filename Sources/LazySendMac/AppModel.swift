@@ -156,9 +156,6 @@ public final class AppModel: ObservableObject {
         service.router.approvePairingMatching = { [weak self] request, match in
             await self?.ask(request, match: match) ?? false
         }
-        service.server.onFailure = { [weak self] in
-            Task { @MainActor in await self?.restartServer() }
-        }
         guard let guest = guest else { return }
         guest.onTextReceived = { [weak self] item in
             Task { @MainActor in self?.addText(item, arrived: true) }
@@ -234,11 +231,6 @@ public final class AppModel: ObservableObject {
         updateStatus()
     }
 
-    private func restartServer() async {
-        advertiser?.unregister()
-        await service.stop()
-        reconcileServer()
-    }
 
     private func updateStatus() {
         if let startError = startError {

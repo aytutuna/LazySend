@@ -123,9 +123,6 @@ public final class Router: @unchecked Sendable {
 public final class Server: @unchecked Sendable {
     var host: SendHost!
 
-    /// The link core keeps listening by itself; this is for a listener that failed and has to be started again.
-    public var onFailure: (() -> Void)?
-
     public var isRunning: Bool { host.port() != nil }
     public var port: Int { Int(host.port() ?? 0) }
 }

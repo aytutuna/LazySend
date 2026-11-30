@@ -75,7 +75,6 @@ final class HostModel: ObservableObject {
     private var staging: Set<String> = []
     private var setup: Task<Void, Never>?
     private var building: Task<LinkService?, Never>?
-    private var restartDelay: TimeInterval = 1
     private var grace = UIBackgroundTaskIdentifier.invalid
 
     init(env: AppEnvironment, phoneId: @escaping () -> String, timeline: Timeline, saved: SavedAssets) {
@@ -204,9 +203,6 @@ final class HostModel: ObservableObject {
         service.router.approvePairingMatching = { [weak self] request, match in
             await self?.ask(request, match: match) ?? false
         }
-        service.server.onFailure = { [weak self] in
-            Task { @MainActor in await self?.restart() }
-        }
     }
 
     /// Only a phone in front can listen: iOS suspends the app soon after it leaves the screen.
@@ -303,7 +299,6 @@ final class HostModel: ObservableObject {
             do {
                 let port = try await service.start()
                 problem = nil
-                restartDelay = 1
                 env.advertiser?.register(port: port, desktopId: service.devices.desktopId, name: env.phoneName)
             } catch {
                 problem = String(localized: "Lazy Send could not start listening: \(error.localizedDescription)")
@@ -316,16 +311,6 @@ final class HostModel: ObservableObject {
         if listening && receiving && foreground && pairing == nil { openPairing(service) }
     }
 
-    // A listener that failed is started again after a pause that doubles up to 30 seconds while it keeps failing.
-    private func restart() async {
-        env.advertiser?.unregister()
-        await service?.stop()
-        listening = false
-        let wait = restartDelay
-        restartDelay = min(restartDelay * 2, 30)
-        try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-        reconcile()
-    }
 
     private func openPairing(_ service: LinkService) {
         guard let offer = try? service.openPairing(addresses: env.addresses?()) else { return }
