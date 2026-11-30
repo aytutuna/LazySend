@@ -136,10 +136,11 @@ final class ClipTests: XCTestCase {
         XCTAssertTrue(clips.all.isEmpty)
         handler.item(item: SendCollectedItem(id: "note-0002", kind: "text", text: "copy me", url: nil, path: nil, size: 0, sourceId: nil, clip: true))
         handler.item(item: SendCollectedItem(id: "note-0003", kind: "link", text: nil, url: "https://alazy.app", path: nil, size: 0, sourceId: nil, clip: true))
+        _ = await waitUntil { clips.all.count == 2 }
         XCTAssertEqual(clips.all, [.text("copy me"), .link(URL(string: "https://alazy.app")!)])
     }
 
-    func testAGuestPutsAClipFileOnThePasteboardOnceItIsInPlace() throws {
+    func testAGuestPutsAClipFileOnThePasteboardOnceItIsInPlace() async throws {
         let clips = Clips()
         let (handler, staging, folder) = makeHandler(clips)
         let computer = staging.appendingPathComponent("Office PC", isDirectory: true)

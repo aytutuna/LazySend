@@ -50,12 +50,6 @@ final class ReceiveHandler: SendCollectSink, @unchecked Sendable {
         staging.appendingPathComponent(FileNames.clean(pcName, fallback: "Computer"), isDirectory: true)
     }
 
-    // The timeline belongs to the main thread; the core calls from its own, so a read waits for the main thread and a change is handed to it.
-    private func onMain<T>(_ body: @MainActor () -> T) -> T {
-        if Thread.isMainThread { return MainActor.assumeIsolated(body) }
-        return DispatchQueue.main.sync { MainActor.assumeIsolated(body) }
-    }
-
     func item(item: SendCollectedItem) {
         switch item.kind {
         case "text", "link": receiveNote(item)
@@ -80,16 +74,24 @@ final class ReceiveHandler: SendCollectSink, @unchecked Sendable {
         }
     }
 
+    // The core calls from its own threads and waits for the sink, so nothing here waits for the main thread: what needs the timeline is
+    // handed to it, which also decides whether the item is new.
     private func receiveNote(_ item: SendCollectedItem) {
         let id = entryId(item.id)
         let link = item.kind == "link"
         let body = (link ? item.url : item.text) ?? ""
-        guard !body.isEmpty, !onMain({ timeline.get(id)?.state == .done }) else { return }
+        guard !body.isEmpty else { return }
         let entry = TimelineEntry(id: id, direction: .received, kind: link ? .link : .text, pcName: pcName, title: body, state: .done,
                                   clip: item.clip ? true : nil)
-        Task { @MainActor in self.timeline.add(entry) }
-        notifier.post(pcName, body)
-        if item.clip, let content = ClipContent.of(kind: item.kind, text: item.text, url: item.url, file: nil) { onClip?(content) }
+        let name = pcName
+        let notifier = self.notifier
+        let onClip = self.onClip
+        Task { @MainActor in
+            guard self.timeline.get(id)?.state != .done else { return }
+            self.timeline.add(entry)
+            notifier.post(name, body)
+            if item.clip, let content = ClipContent.of(kind: item.kind, text: item.text, url: item.url, file: nil) { onClip?(content) }
+        }
     }
 
     private func receiveFile(_ item: SendCollectedItem) {
@@ -103,20 +105,20 @@ final class ReceiveHandler: SendCollectSink, @unchecked Sendable {
             let taken = (try? target.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             let row = galleryRowId
             let name = pcName
-            let first = onMain { () -> Bool in
-                let first = timeline.get(row) == nil
+            let notifier = self.notifier
+            Task { @MainActor in
+                let first = self.timeline.get(row) == nil
                 if first {
-                    timeline.add(TimelineEntry(id: row, direction: .received, kind: .gallery, pcName: name,
-                                               title: String(localized: "Photos and videos"), state: .done))
+                    self.timeline.add(TimelineEntry(id: row, direction: .received, kind: .gallery, pcName: name,
+                                                    title: String(localized: "Photos and videos"), state: .done))
+                    notifier.post(name, String(localized: "Receiving photos and videos."))
                 }
-                timeline.update(row) {
+                self.timeline.update(row) {
                     $0.count += 1
                     $0.time = Date()
                 }
-                if (timeline.get(row)?.count ?? 0) % 20 == 0 { timeline.save() }
-                return first
+                if (self.timeline.get(row)?.count ?? 0) % 20 == 0 { self.timeline.save() }
             }
-            if first { notifier.post(pcName, String(localized: "Receiving photos and videos.")) }
             ReceiveHandler.saveToPhotos(target, mime: mime, taken: taken, defaults: defaults, saved: saved)
             return
         }

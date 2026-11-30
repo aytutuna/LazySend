@@ -138,7 +138,7 @@ final class HostModel: ObservableObject {
                 HostModel.forgetPairingsIfKeyChanged(in: root, fingerprint: Base64Url.encode(fingerprint))
             }
             let platform = env.addresses.map { addresses in LinkPlatform(addresses: addresses) }
-            let made = try LinkService(paths: SendPaths(root: root, defaultReceiveRoot: env.documents), identity: identity, desktopId: id,
+            let made = try await LinkService.open(paths: SendPaths(root: root, defaultReceiveRoot: env.documents), identity: identity, desktopId: id,
                                        name: env.phoneName, copies: outgoing, platform: platform)
             wire(made)
             service = made

@@ -191,27 +191,54 @@ public final class LinkService: @unchecked Sendable {
     private var poller: Task<Void, Never>?
 
     /// `copies` is the folder that holds the copies of the files that wait in the queue, for an app whose container can move.
-    public init(paths: SendPaths, identity: SecIdentity, desktopId: String? = nil, name: String = "Computer", copies: URL? = nil,
-                platform: LinkPlatform? = nil) throws {
+    /// The core opens asynchronously: the iPhone awaits this, so its main thread is never held while the core starts.
+    public static func open(paths: SendPaths, identity: SecIdentity, desktopId: String? = nil, name: String = "Computer", copies: URL? = nil,
+                            platform: LinkPlatform? = nil) async throws -> LinkService {
+        let prepared = try prepare(paths: paths, identity: identity, desktopId: desktopId, name: name, copies: copies, platform: platform)
+        let host = try await SendHost.open(settings: prepared.settings, identity: prepared.identity, platform: prepared.platform, events: prepared.events)
+        return LinkService(paths: paths, prepared: prepared, host: host, name: name)
+    }
+
+    /// The same, for a caller that cannot wait (the Mac's app start and the tests); it waits for the core on this thread.
+    public convenience init(paths: SendPaths, identity: SecIdentity, desktopId: String? = nil, name: String = "Computer", copies: URL? = nil,
+                            platform: LinkPlatform? = nil) throws {
+        let prepared = try LinkService.prepare(paths: paths, identity: identity, desktopId: desktopId, name: name, copies: copies, platform: platform)
+        let host = try blocking { try await SendHost.open(settings: prepared.settings, identity: prepared.identity, platform: prepared.platform, events: prepared.events) }
+        self.init(paths: paths, prepared: prepared, host: host, name: name)
+    }
+
+    private struct Prepared: @unchecked Sendable {
+        var settings: SendHostSettings
+        var identity: SendIdentity
+        var platform: LinkPlatform
+        var events: Events
+        var sendSettings: SendSettings
+    }
+
+    private static func prepare(paths: SendPaths, identity: SecIdentity, desktopId: String?, name: String, copies: URL?, platform: LinkPlatform?) throws -> Prepared {
         let identity = try HostIdentity.make(identity)
         let rust = paths.rustDirectory
         try StateMigration.toRust(from: paths, to: rust)
         try LinkService.keepDesktopId(desktopId, in: rust)
         if let copies = copies { Outbox.relocate(in: rust, copies: copies) }
         let settings = SendSettings(paths: paths)
-        let events = Events()
+        StateMigration.relocateIncoming(in: rust, receiveRoot: settings.receiveRoot)
         let subnets = CachedSubnets()
-        let platform = platform ?? LinkPlatform(addresses: { Peers.pairingAddresses() }, allowPeer: { address, _ in
-            Peers.isAllowed(NWEndpoint.Host(address), subnets: subnets.subnets, subnets6: subnets.subnets6)
+        let platform = platform ?? LinkPlatform(addresses: { Peers.pairingAddresses() }, allowPeer: { address, local in
+            Peers.isServed(peer: address, local: local, subnets: subnets.subnets, subnets6: subnets.subnets6)
         })
-        let settingsForHost = SendHostSettings(stateDir: rust.path, receiveRoot: settings.receiveRoot.path, name: PairedDeviceStore.cleanName(name))
-        host = try blocking { try await SendHost.open(settings: settingsForHost, identity: identity, platform: platform, events: events) }
+        let hostSettings = SendHostSettings(stateDir: rust.path, receiveRoot: settings.receiveRoot.path, name: PairedDeviceStore.cleanName(name))
+        return Prepared(settings: hostSettings, identity: identity, platform: platform, events: Events(), sendSettings: settings)
+    }
+
+    private init(paths: SendPaths, prepared: Prepared, host: SendHost, name: String) {
+        self.host = host
         self.paths = paths
-        self.settings = settings
-        fingerprint = identity.fingerprint()
+        settings = prepared.sendSettings
+        fingerprint = prepared.identity.fingerprint()
         history = ReceivedHistory(url: paths.root.appendingPathComponent("guest-history.json"))
-        outbox = Outbox(scopes: FileScopes(file: rust.appendingPathComponent("bookmarks.json")))
-        events.service = self
+        outbox = Outbox(scopes: FileScopes(file: paths.rustDirectory.appendingPathComponent("bookmarks.json")))
+        prepared.events.service = self
         for target in [devices.setHost, inbox.setHost, router.setHost, server.setHost] { target(host) }
         outbox.attach(host)
         settings.didChangeReceiveRoot = { [host] root in try? host.setReceiveRoot(path: root.path) }
