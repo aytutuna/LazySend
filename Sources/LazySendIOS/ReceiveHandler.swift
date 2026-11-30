@@ -198,7 +198,18 @@ final class ReceiveHandler: SendCollectSink, @unchecked Sendable {
         for url in leftovers().done {
             let gallery = url.pathComponents.contains("Gallery")
             guard let target = place(url, gallery: gallery) else { continue }
-            if gallery { ReceiveHandler.saveToPhotos(target, mime: UTType(filenameExtension: target.pathExtension)?.preferredMIMEType, defaults: defaults, saved: saved) }
+            let mime = UTType(filenameExtension: target.pathExtension)?.preferredMIMEType
+            if !gallery {
+                let size = (try? target.resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init) ?? 0
+                let entry = TimelineEntry(id: "in-left-" + UUID().uuidString, direction: .received, kind: .file, pcName: pcName, title: target.lastPathComponent,
+                                          state: .done, bytes: size, totalBytes: size, fileName: target.lastPathComponent, mime: mime)
+                Task { @MainActor in
+                    self.timeline.add(entry)
+                    self.timeline.save()
+                }
+                notifier.post(pcName, target.lastPathComponent)
+            }
+            ReceiveHandler.saveToPhotos(target, mime: mime, defaults: defaults, saved: saved)
         }
     }
 

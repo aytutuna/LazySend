@@ -101,6 +101,8 @@ final class ReceiveHandlerTests: XCTestCase {
         rig.handler.removeStaleParts()
         XCTAssertEqual(try Data(contentsOf: rig.folder.appendingPathComponent("late.txt")), Data("late".utf8))
         XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
+        let shown = await waitUntil { rig.timeline.entries.contains { $0.title == "late.txt" && $0.state == .done } }
+        XCTAssertTrue(shown)
     }
 
     func testGalleryFilesKeepTheirMonthFolderAndShareOneRow() async throws {

@@ -235,8 +235,9 @@ final class AppModel: ObservableObject {
             links[id] = reached.link
             guard let (collector, handler) = outboxCollector(for: id) else { return }
             do {
-                handler.removeStaleParts()
                 while true {
+                    // Files the core finished that could not be moved yet go first.
+                    handler.removeStaleParts()
                     _ = try await collector.collect(wait: LinkProtocol.maxOutboxWait, sink: handler)
                 }
             } catch is CancellationError {
@@ -259,9 +260,17 @@ final class AppModel: ObservableObject {
         if let existing = collectors[id], existing.0.isCurrent { return existing }
         guard let pc = store.get(id) else { return nil }
         let name = pc.name
-        let handler = ReceiveHandler(pcId: pc.id, pcName: pc.name, timeline: timeline, folder: env.documents, staging: staging, notifier: env.notifier,
+        // One folder per computer, by its id, so two computers with the same name never share one.
+        let hostStaging = staging.appendingPathComponent(pc.id, isDirectory: true)
+        try? FileManager.default.createDirectory(at: hostStaging, withIntermediateDirectories: true)
+        // What waits here is only on its way to Documents: a backup leaves it out.
+        var excluded = URLResourceValues()
+        excluded.isExcludedFromBackup = true
+        var root = staging
+        try? root.setResourceValues(excluded)
+        let handler = ReceiveHandler(pcId: pc.id, pcName: pc.name, timeline: timeline, folder: env.documents, staging: hostStaging, notifier: env.notifier,
                                      defaults: env.defaults, saved: saved, onClip: { [weak self] content in self?.clipped(content, from: name) })
-        guard let made = try? PcCollector(pc: pc, store: store, root: staging, indexDirectory: gallery.directory, platform: LinkPlatform()) else { return nil }
+        guard let made = try? PcCollector(pc: pc, store: store, root: hostStaging, indexDirectory: gallery.directory, platform: LinkPlatform()) else { return nil }
         collectors[id] = (made, handler)
         return (made, handler)
     }
