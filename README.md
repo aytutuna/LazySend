@@ -2,7 +2,7 @@
 
 Lazy Send moves text, links, files and whole photo galleries between a computer and a phone, in both directions, over the local network or a USB cable. The computer listens and the phone connects.
 
-The source is available under the PolyForm Noncommercial License 1.0.0 (see LICENSE). It is source available, not open source.
+The code is copyright Alazy Inc., all rights reserved (see LICENSE).
 
 The Windows app is in windows/ (LazySend.App, with LazySend.Core for what it keeps and LazySend.RustCore for its phone link), the Android app in android/ and the iPhone app in ios/ with its shared Swift package at the root (Sources/LazySendKit, Sources/LazySendIOS).
 

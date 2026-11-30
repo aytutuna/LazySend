@@ -63,7 +63,7 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Copyright © 2026 Aytu Tuna</string>
+	<string>Copyright © 2026 Alazy Inc. All rights reserved.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Lazy Send exchanges text, links, files and photos with your paired phones and computers over the local network, and looks for your other computers on it.</string>
 	<key>NSPrincipalClass</key>
