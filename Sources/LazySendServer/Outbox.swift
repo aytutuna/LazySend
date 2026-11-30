@@ -69,7 +69,16 @@ public final class Outbox: @unchecked Sendable {
         lock.lock()
         for item in items { known[item.id] = item }
         lock.unlock()
-        scopes.reopen(items)
+        // A queued file that cannot be opened again (it moved, or its bookmark no longer resolves) is taken back out: the guest would
+        // be told of a file that cannot be read.
+        for id in scopes.reopen(items) {
+            guard let item = items.first(where: { $0.id == id }) else { continue }
+            _ = opened.withdraw(deviceId: item.deviceId, id: id)
+            scopes.release(id)
+            lock.lock()
+            known[id] = nil
+            lock.unlock()
+        }
     }
 
     public var all: [OutboxItem] {
@@ -102,8 +111,11 @@ public final class Outbox: @unchecked Sendable {
         for file in files {
             guard Outbox.isFile(file.url) else { continue }
             scopes.open(file.url)
+            // The bookmark is kept before the file is queued, so a stop between the two leaves one the next start can find by the path.
+            scopes.stage(file.url, bookmark: file.bookmark)
             guard let item = try? self.queued(deviceId, kind: "file", error: .badLink, { try host.queueFile(deviceId: deviceId, path: file.url.path, mime: file.mime, sourceId: nil, takenMs: nil, clip: clip == true) }) else {
                 scopes.close(file.url)
+                scopes.unstage(file.url)
                 break
             }
             scopes.hold(item.id, url: file.url, bookmark: file.bookmark)
@@ -260,32 +272,78 @@ final class FileScopes: @unchecked Sendable {
 #endif
     }
 
+    func stage(_ url: URL, bookmark: Data?) {
+#if os(macOS)
+        guard let bookmark = bookmark else { return }
+        lock.lock()
+        bookmarks["path:" + url.path] = bookmark.base64EncodedString()
+        let kept = bookmarks
+        lock.unlock()
+        save(kept)
+#endif
+    }
+
+    func unstage(_ url: URL) {
+#if os(macOS)
+        lock.lock()
+        let had = bookmarks.removeValue(forKey: "path:" + url.path) != nil
+        let kept = bookmarks
+        lock.unlock()
+        if had { save(kept) }
+#endif
+    }
+
     func hold(_ id: String, url: URL, bookmark: Data?) {
 #if os(macOS)
         lock.lock()
         let count = opened[url.path] ?? 0
         opened[url.path] = count > 1 ? count - 1 : nil
         if count > 0 { held[id] = url }
-        if let bookmark = bookmark { bookmarks[id] = bookmark.base64EncodedString() }
+        if let staged = bookmarks.removeValue(forKey: "path:" + url.path) { bookmarks[id] = staged }
         let kept = bookmarks
         lock.unlock()
-        if bookmark != nil { save(kept) }
+        save(kept)
 #endif
     }
 
-    /// The files of the items that are queued from an earlier run.
-    func reopen(_ items: [OutboxItem]) {
+    /// The files of the items that are queued from an earlier run. Returns the items whose file cannot be read now: it moved, or the bookmark
+    /// no longer resolves. A bookmark that went stale is made again from the file it found.
+    func reopen(_ items: [OutboxItem]) -> [String] {
 #if os(macOS)
         lock.lock()
         defer { lock.unlock() }
+        var lost: [String] = []
+        var changed = false
         for item in items where held[item.id] == nil {
             if let path = item.path, FileManager.default.isReadableFile(atPath: path) { continue }
-            guard let text = bookmarks[item.id], let data = Data(base64Encoded: text) else { continue }
+            let text = bookmarks[item.id] ?? item.path.flatMap { bookmarks["path:" + $0] }
+            guard let text = text, let data = Data(base64Encoded: text) else {
+                lost.append(item.id)
+                continue
+            }
             var stale = false
             guard let url = try? URL(resolvingBookmarkData: data, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &stale),
-                  url.startAccessingSecurityScopedResource() else { continue }
+                  url.startAccessingSecurityScopedResource() else {
+                lost.append(item.id)
+                continue
+            }
+            // The core reads the path it was given, so a file that moved cannot be served.
+            if let path = item.path, url.path != path, !FileManager.default.isReadableFile(atPath: path) {
+                url.stopAccessingSecurityScopedResource()
+                lost.append(item.id)
+                continue
+            }
+            if stale, let fresh = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) {
+                bookmarks[item.id] = fresh.base64EncodedString()
+                changed = true
+            }
             held[item.id] = url
         }
+        let kept = bookmarks
+        if changed || !lost.isEmpty { save(kept) }
+        return lost
+#else
+        return []
 #endif
     }
 

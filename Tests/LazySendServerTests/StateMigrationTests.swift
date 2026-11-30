@@ -126,6 +126,8 @@ final class StateMigrationTests: XCTestCase {
 
     func testTheLinkCoreOpensOnWhatWasMoved() async throws {
         try oldState()
+        // The queued file is where the old state says it is; one that is gone is taken back out when the core opens.
+        try Data("abc".utf8).write(to: URL(fileURLWithPath: "/tmp/a.bin"))
         let service = try LinkService(paths: paths, identity: try Harness.identity(), name: "Test Mac")
         XCTAssertEqual(service.devices.desktopId, "0123456789abcdef0123456789abcdef")
         let device = try XCTUnwrap(service.devices.devices.first)

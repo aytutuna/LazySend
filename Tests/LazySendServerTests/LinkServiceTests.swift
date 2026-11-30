@@ -170,7 +170,27 @@ final class LinkServiceTests: XCTestCase {
         XCTAssertEqual(files.all.first?.deviceName, "Guest Mac")
         XCTAssertEqual(harness.service.receivedItems.map(\.text), ["hello host"])
     }
+
+#if os(macOS)
+    func testAQueuedFileThatMovedWhileTheAppWasClosedIsTakenBackOut() async throws {
+        _ = try await pair()
+        let kept = folder.appendingPathComponent("kept.bin")
+        let moved = folder.appendingPathComponent("moved.bin")
+        try bytes(2000).write(to: kept)
+        try bytes(2000).write(to: moved)
+        func bookmark(_ url: URL) throws -> Data {
+            try url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+        }
+        let queued = harness.service.outbox.queueFiles(guestId, [(url: kept, bookmark: try bookmark(kept), mime: nil), (url: moved, bookmark: try bookmark(moved), mime: nil)])
+        XCTAssertEqual(queued.count, 2)
+        try FileManager.default.moveItem(at: moved, to: folder.appendingPathComponent("elsewhere.bin"))
+        try await harness.restart()
+        let left = harness.service.outbox.pending(guestId)
+        XCTAssertEqual(left.map(\.name), ["kept.bin"])
+    }
+#endif
 }
+
 
 final class Collected<T>: @unchecked Sendable {
     private let lock = NSLock()
