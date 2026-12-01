@@ -128,7 +128,13 @@ public final class Outbox: @unchecked Sendable {
     public func queueGalleryFile(_ deviceId: String, url: URL, mime: String?, sourceId: String, taken: Date?) throws -> OutboxItem? {
         guard GalleryIndex.isValidSourceId(sourceId), Outbox.isFile(url) else { return nil }
         let ms = taken.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) }
-        return try queued(deviceId, kind: "file", error: .badLink) {
+        var known = OutboxItem()
+        known.path = url.path
+        known.name = url.lastPathComponent
+        known.mime = mime
+        known.sourceId = sourceId
+        known.taken = taken
+        return try queued(deviceId, kind: "file", error: .badLink, known: known) {
             try host.queueFile(deviceId: deviceId, path: url.path, mime: mime, sourceId: sourceId, takenMs: ms, clip: false)
         }
     }
@@ -192,7 +198,8 @@ public final class Outbox: @unchecked Sendable {
         scopes.release(id)
     }
 
-    private func queued(_ deviceId: String, kind: String, error: OutboxError, _ make: () throws -> String) throws -> OutboxItem {
+    // `known` is what the app knows of the item already: a guest quick enough to take it before it is looked up leaves nothing else to go by.
+    private func queued(_ deviceId: String, kind: String, error: OutboxError, known fallback: OutboxItem = OutboxItem(), _ make: () throws -> String) throws -> OutboxItem {
         let id: String
         do {
             id = try make()
@@ -200,7 +207,7 @@ public final class Outbox: @unchecked Sendable {
             throw reason == "Full" ? OutboxError.tooMany : error
         }
         // A guest that is quick may have taken it already; it was queued all the same, and the next poll finds it gone.
-        var item = find(deviceId, id) ?? OutboxItem()
+        var item = find(deviceId, id) ?? fallback
         if item.id.isEmpty {
             item.id = id
             item.deviceId = deviceId

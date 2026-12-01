@@ -171,6 +171,24 @@ final class LinkServiceTests: XCTestCase {
         XCTAssertEqual(harness.service.receivedItems.map(\.text), ["hello host"])
     }
 
+    func testAGalleryItemTakenBeforeItWasLookedUpStillHasItsPathAndSource() async throws {
+        let pc = try await pair()
+        let file = folder.appendingPathComponent("IMG_1.jpg")
+        try bytes(300).write(to: file)
+        // The guest takes everything as soon as it is queued, as fast as the core lets it.
+        let collector = try PcCollector(pc: pc, store: store, root: folder.appendingPathComponent("in"), indexDirectory: folder.appendingPathComponent("index"),
+                                        platform: LinkPlatform())
+        let taking = Task { while !Task.isCancelled { _ = try? await collector.collect(wait: 0, sink: Sink()) } }
+        var queued: [OutboxItem] = []
+        for number in 1...20 {
+            let item = try XCTUnwrap(try harness.service.outbox.queueGalleryFile(guestId, url: file, mime: "image/jpeg", sourceId: "asset-\(number)", taken: nil))
+            queued.append(item)
+        }
+        taking.cancel()
+        XCTAssertTrue(queued.allSatisfy { $0.sourceId != nil && $0.path == file.path && $0.kind == "file" })
+        XCTAssertTrue(harness.service.outbox.hasUnsettledGalleryItems(guestId) || harness.service.outbox.pending(guestId).isEmpty)
+    }
+
     func testQueuedTextsAndLinksSurviveARestart() async throws {
         let pc = try await pair()
         try harness.service.outbox.queueText(guestId, "waiting text")
