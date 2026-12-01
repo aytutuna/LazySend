@@ -196,6 +196,55 @@ class ScanBindingTest {
         assertNull(live.process(photo.pixels, photo.width.toUInt(), photo.height.toUInt(), (photo.width * 4).toUInt(), 0, 2910.0))
         live.reset()
     }
+
+    /** `image` turned `quarters` quarter turns clockwise. */
+    private fun turned(image: RgbaImage, quarters: Int): RgbaImage {
+        val w = image.width
+        val h = image.height
+        val swap = quarters % 2 == 1
+        val nw = if (swap) h else w
+        val nh = if (swap) w else h
+        val out = ByteArray(nw * nh * 4)
+        for (dy in 0 until nh) for (dx in 0 until nw) {
+            val (sx, sy) = when (quarters) {
+                1 -> dy to h - 1 - dx
+                3 -> w - 1 - dy to dx
+                else -> dx to dy
+            }
+            System.arraycopy(image.pixels, (sy * w + sx) * 4, out, (dy * nw + dx) * 4, 4)
+        }
+        return RgbaImage(nw, nh, out)
+    }
+
+    private fun outlineOf(frame: RgbaImage, rotation: Int): Quad {
+        val live = LiveScanner(Scanners.create(instrumentation.targetContext))
+        var last: Quad? = null
+        for (i in 0 until 8) {
+            val update = live.process(frame.pixels, frame.width.toUInt(), frame.height.toUInt(), (frame.width * 4).toUInt(), rotation, i * 100.0)
+            update?.outline?.let { last = it.toQuad() }
+        }
+        return last ?: throw AssertionError("no outline at rotation $rotation")
+    }
+
+    @Test
+    fun aFrameTurnedForTheSensorGivesItsOutlineInTheSensorsCoordinates() {
+        val upright = smartDocPhotos().first().second
+        val straight = outlineOf(upright, 0)
+        // The sensor holds the picture turned a quarter back, so rotationDegrees is the turn that makes it upright again.
+        val cases = mapOf(
+            90 to (3 to { p: Pt -> Pt(p.y, 1 - p.x) }),
+            270 to (1 to { p: Pt -> Pt(1 - p.y, p.x) }),
+        )
+        for ((rotation, case) in cases) {
+            val (quarters, toSensor) = case
+            val got = outlineOf(turned(upright, quarters), rotation)
+            val expected = straight.corners.map(toSensor)
+            for (corner in got.corners) {
+                val off = expected.minOf { hypot(it.x - corner.x, it.y - corner.y) }
+                assertTrue("rotation $rotation: $corner is $off from the expected outline", off < 0.03)
+            }
+        }
+    }
 }
 
 /** The size a JPEG says it has. */
