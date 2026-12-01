@@ -5,6 +5,9 @@ plugins {
     alias(libs.plugins.roborazzi)
 }
 
+// The generated bindings and libraries of scripts/rust_link_android.sh; -Plazysend.rustLink names another folder. Its test-assets hold LazyKit's shared scanner data.
+val rustLink = file(providers.gradleProperty("lazysend.rustLink").orElse(rootDir.resolve("../.scratch/rust-link-android").path).get())
+
 abstract class CornerModelAssets : DefaultTask() {
     @get:InputFiles
     abstract val model: ConfigurableFileCollection
@@ -87,9 +90,12 @@ android {
 
     // The page photos of the scan model's tests are read straight from the Swift tests' folder.
     sourceSets.getByName("androidTest").assets.directories.add("../../Tests/LazySendScanModelTests/Fixtures/Pages")
+    sourceSets.getByName("androidTest").assets.directories.add(rustLink.resolve("test-assets").path)
 
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/LICENSE*")
+        // The Rust core loads libonnxruntime.so itself; the Java API that library's JNI half serves is not used.
+        jniLibs.excludes += "**/libonnxruntime4j_jni.so"
     }
 }
 
@@ -133,7 +139,6 @@ dependencies {
     implementation(libs.coroutines.android)
 
     testImplementation(libs.junit)
-    testImplementation(libs.onnxruntime.desktop)
     testImplementation(libs.coroutines.test)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)

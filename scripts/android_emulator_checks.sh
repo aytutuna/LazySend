@@ -40,5 +40,9 @@ if ! adb logcat -d -s LazySend:I | grep -q "link core open"; then
   echo "the release build never opened the link core"
   status=1
 fi
+if ! adb logcat -d -s LazySend:I | grep -q "scanner open"; then
+  echo "the release build never opened the scanner"
+  status=1
+fi
 adb uninstall com.lazysend.lazysend > /dev/null 2>&1
 exit $status

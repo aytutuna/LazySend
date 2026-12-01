@@ -105,8 +105,6 @@ jobs:
       # The screen tests render each screen and write PNGs only when run through recordRoborazziDebug.
       - name: Test
         run: ./gradlew testDebugUnitTest --console=plain
-        env:
-          LAZYSEND_REQUIRE_CORNER_MODEL: '1'
       # The host the emulator talks to over 10.0.2.2: LazyKit's cross example, which runs the Rust host.
       - name: Rust host for the emulator
         working-directory: kit/rust
@@ -117,9 +115,9 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      # The link core's bindings and the app's link on it run on an emulator: the Keystore signer, pairing with a Rust host, a 50 MB file with a resume, a gallery and the media store.
+      # The link core's bindings and the app's link on it run on an emulator, and so do the scanner's, with the shared checksums and the model: the Keystore signer, pairing with a Rust host, a 50 MB file with a resume, a gallery and the media store.
       # Then, on the same emulator, the link and plain TCP through 10.0.2.2 (4 MB and a 3 MB download, hashes compared) and a start of the
-      # minified release build, which has to open the link core.
+      # minified release build, which has to open the link core and the scanner.
       - name: Link on an emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:

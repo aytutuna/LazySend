@@ -61,8 +61,8 @@ ONNX Runtime 1.24.2 (iPhone and Android apps)
     flatbuffers and more). Their notices are ONNXRuntime-THIRD-PARTY-NOTICES.txt,
     which ships in the iPhone app with the model; the Android app has it, and the
     licence texts of the runtime and the model, in its assets/licenses. The Android app carries the
-    onnxruntime-android 1.24.2 package from Maven Central, with its Java classes
-    and native libraries as built by Microsoft.
+    native library of the onnxruntime-android 1.24.2 package from Maven Central,
+    as built by Microsoft, which its Rust scanner loads.
 
 DocAligner FastViT-T8 model, fastvit_t8_h_e_bifpn_256_fp32.onnx, release 1.1.1
 (iPhone and Android apps)
