@@ -87,6 +87,24 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: later.path))
     }
 
+    func testAFileThatCouldNotBePlacedWhenTheComputerWasRemovedIsPlacedByTheNextLaunch() async throws {
+        let (model, pc) = try pairedModel()
+        let staged = model.env.support.appendingPathComponent("Incoming/\(pc.id)/Office PC/whole.txt")
+        try write("whole", staged)
+        let part = model.env.support.appendingPathComponent("Incoming/\(pc.id)/Office PC/0123456789abcdef.part")
+        try write("half", part)
+        // No room for it: the Documents folder takes nothing.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: model.env.documents.path)
+        await model.remove(pc)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: staged.path), "an acknowledged file is never deleted unplaced")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: part.path))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: model.env.documents.path)
+        let again = AppModel(env: model.env)
+        XCTAssertEqual(try Data(contentsOf: model.env.documents.appendingPathComponent("whole.txt")), Data("whole".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: model.env.support.appendingPathComponent("Incoming/\(pc.id)").path))
+        XCTAssertTrue(again.pcs.isEmpty)
+    }
+
     func testNothingPairedShowsTheEmptyState() {
         let model = AppModel(env: .temporary())
         XCTAssertTrue(model.pcs.isEmpty)

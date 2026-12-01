@@ -133,6 +133,7 @@ final class AppModel: ObservableObject {
         if env.demo { seedDemo() }
         removeStrayCopies()
         removeOldParts()
+        sweepIncoming()
         refreshPcs()
     }
 
@@ -374,7 +375,20 @@ final class AppModel: ObservableObject {
         let handler = collectors[pc.id]?.1 ?? receiveHandler(for: pc)
         handler.placeLeftovers()
         handler.discardParts()
-        try? FileManager.default.removeItem(at: staging.appendingPathComponent(pc.id, isDirectory: true))
+    }
+
+    /// What computers removed earlier left in staging: files already acknowledged that could not be placed then (no room, say) are placed now,
+    /// what they had begun goes, and their folder goes once it is empty. Paired computers are looked after by their own watch.
+    func sweepIncoming() {
+        let fm = FileManager.default
+        let paired = Set(store.pcs.map(\.id))
+        for folder in (try? fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil)) ?? [] where !paired.contains(folder.lastPathComponent) {
+            let name = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).first ?? "Computer"
+            let gone = PairedPc(id: folder.lastPathComponent, name: name, fingerprint: "", addresses: [], port: 0)
+            let handler = receiveHandler(for: gone)
+            handler.placeLeftovers()
+            handler.discardParts()
+        }
     }
 
     func setSavesToPhotos(_ on: Bool) {

@@ -209,9 +209,22 @@ final class ReceiveHandler: SendCollectSink, @unchecked Sendable {
         }
     }
 
-    /// The computer was removed, so what it had begun is of no use.
+    /// The computer was removed, so what it had begun is of no use. Only parts and folders with nothing in them go: a finished file that could
+    /// not be placed (no room, say) stays in staging and is placed by a later launch.
     func discardParts() {
         leftovers().parts.forEach { try? FileManager.default.removeItem(at: $0) }
+        removeEmptyFolders()
+    }
+
+    /// The folders under staging that hold nothing, deepest first, and staging itself when it is empty.
+    func removeEmptyFolders() {
+        let fm = FileManager.default
+        let folders = (fm.enumerator(at: staging, includingPropertiesForKeys: [.isDirectoryKey])?.compactMap { $0 as? URL } ?? [])
+            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
+            .sorted { $0.pathComponents.count > $1.pathComponents.count }
+        for folder in folders + [staging] where ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? ["x"]).isEmpty {
+            try? fm.removeItem(at: folder)
+        }
     }
 
     /// Parts nothing has touched for a day: the item they were for is gone from the computer's queue. Whole files left behind are moved.
