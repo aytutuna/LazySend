@@ -38,6 +38,8 @@ internal object QuietLive : LiveScannerInterface {
 
     override fun process(frame: ByteArray, width: UInt, height: UInt, rowStride: UInt, rotationDegrees: Int, timestampMs: Double): LiveUpdate? = null
 
+    override fun processBgra(frame: ByteArray, width: UInt, height: UInt, rowStride: UInt, rotationDegrees: Int, timestampMs: Double): LiveUpdate? = null
+
     override fun reset() {}
 
     override fun markCaptured() {}

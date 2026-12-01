@@ -99,6 +99,8 @@ class ScanFrameFeedTest {
             return LiveUpdate(null, CaptureState.NO_PAGE, 0.0, timestampMs, false, false, CaptureQuality.GOOD, CapturePlacement.FINE, false)
         }
 
+        override fun processBgra(frame: ByteArray, width: UInt, height: UInt, rowStride: UInt, rotationDegrees: Int, timestampMs: Double): LiveUpdate? = null
+
         override fun reset() {}
 
         override fun markCaptured() {}
