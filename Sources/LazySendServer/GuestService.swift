@@ -60,6 +60,9 @@ public final class GuestService: @unchecked Sendable {
     private var ending = false
     private var storageReported = false
 
+    /// The names of the devices this computer hosts for, which receive into the same folders by name.
+    public var hostedDeviceNames: () -> [String] = { [] }
+
     /// The list of hosts or which of them answer changed.
     public var onChange: (() -> Void)?
     public var onTextReceived: ((ReceivedItem) -> Void)?
@@ -207,7 +210,7 @@ public final class GuestService: @unchecked Sendable {
         let task = watchers.removeValue(forKey: id)
         lock.unlock()
         task?.cancel()
-        (receiver ?? GuestReceiver(hostId: id, guest: self)).discardParts(of: name, otherHosts: hosts.pcs)
+        (receiver ?? GuestReceiver(hostId: id, guest: self)).discardParts(of: name, otherHosts: hosts.pcs, hostedNames: hostedDeviceNames())
         onChange?()
     }
 

@@ -74,11 +74,14 @@ final class GuestReceiver: SendCollectSink, @unchecked Sendable {
         return walker.compactMap { $0 as? URL }.filter { $0.pathExtension == "part" && isValidId($0.deletingPathExtension().lastPathComponent) }
     }
 
-    /// The host was removed, so what it had begun is of no use. Another host with the same name files into the same folder and part files carry
-    /// only the item's id, so while there is one the parts are left to the age sweep.
-    func discardParts(of name: String, otherHosts: [PairedPc]) {
-        let mine = FileNames.clean(name, fallback: "Computer")
-        if otherHosts.contains(where: { $0.id != hostId && FileNames.clean($0.name, fallback: "Computer") == mine }) { return }
+    /// The host was removed, so what it had begun is of no use. Another host, or a phone this computer hosts for, with the same name (the
+    /// file system takes upper and lower case as one) files into the same folder and part files carry only the item's id, so while there is one
+    /// the parts are left to the age sweep.
+    func discardParts(of name: String, otherHosts: [PairedPc], hostedNames: [String] = []) {
+        func folder(_ name: String) -> String { FileNames.clean(name, fallback: "Computer").lowercased() }
+        let mine = folder(name)
+        let shared = otherHosts.contains { $0.id != hostId && folder($0.name) == mine } || hostedNames.contains { folder($0) == mine }
+        if shared { return }
         partFiles(of: name).forEach { try? FileManager.default.removeItem(at: $0) }
     }
 

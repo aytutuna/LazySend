@@ -25,6 +25,7 @@ final class AppHost {
             let guest = GuestService(hosts: hosts, connector: PcConnector(store: hosts), history: service.history, settings: service.settings,
                                      pending: pending, guestName: AppHost.computerName(),
                                      appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
+            guest.hostedDeviceNames = { service.devices.devices.map(\.name) }
             model = AppModel(service: service, advertiser: Advertiser(), guest: guest, notify: { Notifications.post($0, $1) })
             failure = nil
         } catch {
