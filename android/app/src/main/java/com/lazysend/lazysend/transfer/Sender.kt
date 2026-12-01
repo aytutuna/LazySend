@@ -102,19 +102,19 @@ class Sender(
     }
 
     /** Sends a note; a lone http(s) address goes as a link. Returns the reason when it did not arrive. */
-    suspend fun sendText(pc: Pc, text: String, clip: Boolean = false, at: Long = clock()): String? {
+    suspend fun sendText(pc: Pc, text: String, clip: Boolean = false, at: Long = clock(), sendId: String = newSendId()): String? {
         val trimmed = text.trim()
         val isLink = trimmed.length <= 8192 && Regex("https?://\\S+").matches(trimmed)
         if (noteTooLong(text)) return "That is more than the 1 MB a note can hold. Send it as a file instead."
         val entry = TimelineEntry(
             UUID.randomUUID().toString(), clock(), Direction.Sent, if (isLink) EntryKind.Link else EntryKind.Text, pc.name,
-            if (isLink) trimmed else text, state = EntryState.Active, clip = clip,
+            if (isLink) trimmed else text, state = EntryState.Active, clip = clip, sendId = sendId,
         )
         timeline.add(entry)
         return try {
             reached(pc)
             val fresh = clip && stillFresh(at)
-            withSession(pc) { if (isLink) it.sendLink(trimmed, fresh) else it.sendText(text, fresh) }
+            withSession(pc) { if (isLink) it.sendLinkAs(trimmed, fresh, sendId) else it.sendTextAs(text, fresh, sendId) }
             timeline.update(entry.id) { it.copy(state = EntryState.Done, clip = fresh) }
             null
         } catch (e: CancellationException) {

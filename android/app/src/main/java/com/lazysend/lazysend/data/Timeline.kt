@@ -34,6 +34,8 @@ data class TimelineEntry(
     val mime: String? = null,
     /** The sender asked for this to go on the clipboard as well. */
     val clip: Boolean = false,
+    /** Names a sent note, so sending the same row again is stored once by the computer. */
+    val sendId: String? = null,
 )
 
 /** Sent and received things, newest first, kept in a JSON file. */

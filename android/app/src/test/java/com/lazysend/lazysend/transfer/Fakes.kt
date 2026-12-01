@@ -13,6 +13,7 @@ import uniffi.lazy_link_ffi.SendSessionInterface
 /** A session of the core whose answers a test sets; what it was asked is kept. */
 class FakeSession(private val record: SendHostRecord) : SendSessionInterface {
     val texts = ArrayList<String>()
+    val textIds = ArrayList<String?>()
     val files = ArrayList<Pair<String, SendFileOptions>>()
     var onFile: (String, SendFileOptions, SendProgress?) -> Unit = { _, _, _ -> }
     var missing: (List<String>) -> List<String> = { it }
@@ -38,9 +39,9 @@ class FakeSession(private val record: SendHostRecord) : SendSessionInterface {
 
     override suspend fun sendText(text: String, clip: Boolean): SendItemState = SendItemState("t", 0uL, true, false).also { texts += text }
 
-    override suspend fun sendLinkAs(url: String, clip: Boolean, sendId: String?): SendItemState = sendLink(url, clip)
+    override suspend fun sendLinkAs(url: String, clip: Boolean, sendId: String?): SendItemState = sendLink(url, clip).also { textIds += sendId }
 
-    override suspend fun sendTextAs(text: String, clip: Boolean, sendId: String?): SendItemState = sendText(text, clip)
+    override suspend fun sendTextAs(text: String, clip: Boolean, sendId: String?): SendItemState = sendText(text, clip).also { textIds += sendId }
 }
 
 /** A collector that does what a test says each time it is asked, and nothing once the asks are used up. */

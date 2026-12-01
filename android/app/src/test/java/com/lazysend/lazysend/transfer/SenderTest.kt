@@ -71,6 +71,19 @@ class SenderTest {
     }
 
     @Test
+    fun aTextCarriesTheSendIdOfItsRowAndASecondSendKeepsIt() = runBlocking {
+        reachable = false
+        sender.sendText(pc, "hello", sendId = "send-id-0000000001text")
+        reachable = true
+        assertNull(sender.sendText(pc, "hello", sendId = "send-id-0000000001text"))
+        assertNull(sender.sendText(pc, "https://example.com/a"))
+        val rows = timeline.entries.value.reversed()
+        assertEquals("send-id-0000000001text", rows[0].sendId)
+        assertEquals(listOf<String?>("send-id-0000000001text", rows[2].sendId), session.textIds)
+        assertTrue(rows[2].sendId!!.length >= 16)
+    }
+
+    @Test
     fun aComputerOutOfReachFailsTheRowQuicklyAndSaysSo() = runBlocking {
         reachable = false
         assertEquals("PC is not reachable.", sender.sendText(pc, "hello"))
