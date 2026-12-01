@@ -26,6 +26,33 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(model.pcs.isEmpty)
     }
 
+    func testPartFilesOfTheSwiftLinkAreSweptOnceAndTheirRowsFail() throws {
+        let env = AppEnvironment.temporary()
+        let timelineFile = env.support.appendingPathComponent("timeline.json")
+        let first = Timeline(file: timelineFile)
+        first.add(TimelineEntry(id: "in-big", direction: .received, kind: .file, pcName: "Office PC", title: "big.bin", state: .paused, bytes: 5, totalBytes: 9,
+                                fileName: "big.bin.part"))
+        first.save()
+        let top = env.documents.appendingPathComponent("big.bin.part")
+        try Data("12345".utf8).write(to: top)
+        let own = env.documents.appendingPathComponent("mine.part")
+        try Data("not ours".utf8).write(to: own)
+        let computer = env.documents.appendingPathComponent("Office PC", isDirectory: true)
+        try FileManager.default.createDirectory(at: computer, withIntermediateDirectories: true)
+        let gallery = computer.appendingPathComponent("0123456789abcdef.part")
+        try Data("half".utf8).write(to: gallery)
+        let model = AppModel(env: env)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: top.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: gallery.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: own.path))
+        XCTAssertEqual(model.timeline.get("in-big")?.state, .failed)
+        XCTAssertNil(model.timeline.get("in-big")?.fileName)
+        // Once: a part written after the sweep (one the core never makes in Documents) is left alone.
+        try Data("later".utf8).write(to: top)
+        _ = AppModel(env: env)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: top.path))
+    }
+
     func testNothingPairedShowsTheEmptyState() {
         let model = AppModel(env: .temporary())
         XCTAssertTrue(model.pcs.isEmpty)

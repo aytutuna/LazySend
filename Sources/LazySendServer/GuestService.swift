@@ -195,6 +195,7 @@ public final class GuestService: @unchecked Sendable {
     }
 
     private func removeLocally(_ id: String) {
+        let name = hosts.get(id)?.name ?? "Computer"
         hosts.remove(id)
         pending.removeHost(id)
         gallery.clear(id)
@@ -206,7 +207,7 @@ public final class GuestService: @unchecked Sendable {
         let task = watchers.removeValue(forKey: id)
         lock.unlock()
         task?.cancel()
-        receiver?.discardParts()
+        (receiver ?? GuestReceiver(hostId: id, guest: self)).discardParts(of: name, otherHosts: hosts.pcs)
         onChange?()
     }
 

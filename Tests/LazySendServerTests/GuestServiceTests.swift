@@ -426,6 +426,22 @@ final class GuestServiceTests: XCTestCase {
         XCTAssertEqual(harness.service.receivedItems.map(\.text), ["said once"])
     }
 
+    func testRemovingAHostDeletesWhatItHadBegunUnlessAnotherSharesItsName() async throws {
+        func host(_ id: String) -> PairedPc {
+            PairedPc(id: id, name: "Studio", fingerprint: Base64Url.encode(Data(repeating: 4, count: 32)), addresses: [], port: 1)
+        }
+        let folder = fixture.received.appendingPathComponent("Studio", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let part = folder.appendingPathComponent("0123456789abcdef.part")
+        try Data("half".utf8).write(to: part)
+        try fixture.hosts.put(host("studio-one-0001"), secret: "a")
+        try fixture.hosts.put(host("studio-two-0002"), secret: "b")
+        await fixture.guest.forget("studio-one-0001")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: part.path), "the other Studio may be the one that began it")
+        await fixture.guest.forget("studio-two-0002")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: part.path))
+    }
+
     func testNoMoreThanSixteenComputersAreKept() async throws {
         for index in 0..<GuestService.maxHosts {
             let pc = PairedPc(id: String(format: "other-host-%04d", index), name: "Host \(index)",

@@ -132,12 +132,41 @@ final class AppModel: ObservableObject {
         host.onClip = { [weak self] content, name in self?.clipped(content, from: name) }
         if env.demo { seedDemo() }
         removeStrayCopies()
+        removeOldParts()
         refreshPcs()
     }
 
     // Where a file being sent is kept until it is delivered. Application Support, not tmp, which the system may empty.
     private var outgoing: URL {
         env.support.appendingPathComponent("Outgoing", isDirectory: true)
+    }
+
+    /// The Swift link kept half-received files in Documents as `<name>.part` (and `<id>.part` under a computer's folder). The core receives into
+    /// its own staging folder and asks the computer again, so these are of no use and can be large: they go once, and their rows say so.
+    func removeOldParts() {
+        guard !env.defaults.bool(forKey: Keys.sweptOldParts) else { return }
+        let fm = FileManager.default
+        var folders = [env.documents]
+        folders += ((try? fm.contentsOfDirectory(at: env.documents, includingPropertiesForKeys: [.isDirectoryKey])) ?? [])
+            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
+        for folder in folders {
+            for url in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] where url.pathExtension == "part" {
+                // Only what a row of this app named, or an id-named part in a computer's folder: never a file somebody else put there.
+                let named = timeline.entries.contains { $0.fileName?.hasSuffix(url.lastPathComponent) == true }
+                let byId = folder != env.documents && isValidId(url.deletingPathExtension().lastPathComponent)
+                if named || byId { try? fm.removeItem(at: url) }
+            }
+        }
+        for entry in timeline.entries where entry.direction == .received && entry.fileName?.hasSuffix(".part") == true
+            && (entry.state == .paused || entry.state == .active) {
+            timeline.update(entry.id) {
+                $0.state = .failed
+                $0.detail = String(localized: "Not finished before the update. It is received again.")
+                $0.fileName = nil
+            }
+        }
+        timeline.save()
+        env.defaults.set(true, forKey: Keys.sweptOldParts)
     }
 
     private func removeStrayCopies() {

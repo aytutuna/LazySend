@@ -15,6 +15,7 @@ enum Keys {
     static let selected = "selectedPc"
     static let check = "com.lazysend.lazysend.check"
     static let galleryPending = "gallerySyncPending"
+    static let sweptOldParts = "sweptSwiftParts"
 }
 
 struct Notifier: Sendable {

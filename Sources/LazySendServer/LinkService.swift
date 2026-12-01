@@ -219,7 +219,11 @@ public final class LinkService: @unchecked Sendable {
         try LinkService.keepDesktopId(desktopId, in: rust)
         if let copies = copies { Outbox.relocate(in: rust, copies: copies) }
         let settings = SendSettings(paths: paths)
+#if os(iOS)
+        // Only the iPhone's container moves. The Mac's receive folder may sit behind a security scope that has not started yet, where a folder
+        // that is there cannot be seen, so nothing is moved or dropped on the Mac.
         StateMigration.relocateIncoming(in: rust, receiveRoot: settings.receiveRoot)
+#endif
         let subnets = CachedSubnets()
         let platform = platform ?? LinkPlatform(addresses: { Peers.pairingAddresses() }, allowPeer: { address, local in
             Peers.isServed(peer: address, local: local, addresses: subnets.addresses, subnets: subnets.subnets, subnets6: subnets.subnets6)
