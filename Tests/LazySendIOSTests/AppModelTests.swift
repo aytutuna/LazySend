@@ -26,31 +26,65 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(model.pcs.isEmpty)
     }
 
-    func testPartFilesOfTheSwiftLinkAreSweptOnceAndTheirRowsFail() throws {
+    private func upgradeRig() throws -> (env: AppEnvironment, timeline: Timeline) {
         let env = AppEnvironment.temporary()
-        let timelineFile = env.support.appendingPathComponent("timeline.json")
-        let first = Timeline(file: timelineFile)
+        let first = Timeline(file: env.support.appendingPathComponent("timeline.json"))
         first.add(TimelineEntry(id: "in-big", direction: .received, kind: .file, pcName: "Office PC", title: "big.bin", state: .paused, bytes: 5, totalBytes: 9,
                                 fileName: "big.bin.part"))
+        first.add(TimelineEntry(id: "in-backup", direction: .received, kind: .file, pcName: "Office PC", title: "backup.part", state: .done, bytes: 5, totalBytes: 5,
+                                fileName: "backup.part"))
         first.save()
+        let store = PcStore(file: env.folder.appendingPathComponent("pcs.json"), secrets: env.secrets)
+        try store.put(PairedPc(id: "office-pc-1", name: "Office PC", fingerprint: Base64Url.encode(Data(repeating: 3, count: 32)), addresses: [], port: 52734), secret: "s")
+        return (env, first)
+    }
+
+    private func write(_ text: String, _ url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
+    }
+
+    func testAPartOfTheSwiftLinkIsSweptAndItsRowFails() throws {
+        let (env, _) = try upgradeRig()
         let top = env.documents.appendingPathComponent("big.bin.part")
-        try Data("12345".utf8).write(to: top)
-        let own = env.documents.appendingPathComponent("mine.part")
-        try Data("not ours".utf8).write(to: own)
-        let computer = env.documents.appendingPathComponent("Office PC", isDirectory: true)
-        try FileManager.default.createDirectory(at: computer, withIntermediateDirectories: true)
-        let gallery = computer.appendingPathComponent("0123456789abcdef.part")
-        try Data("half".utf8).write(to: gallery)
+        let gallery = env.documents.appendingPathComponent("Office PC/0123456789abcdef.part")
+        try write("12345", top)
+        try write("half", gallery)
         let model = AppModel(env: env)
         XCTAssertFalse(FileManager.default.fileExists(atPath: top.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: gallery.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: own.path))
         XCTAssertEqual(model.timeline.get("in-big")?.state, .failed)
         XCTAssertNil(model.timeline.get("in-big")?.fileName)
-        // Once: a part written after the sweep (one the core never makes in Documents) is left alone.
-        try Data("later".utf8).write(to: top)
+    }
+
+    func testAFinishedFileCalledPartAndTheUsersOwnFilesSurvive() throws {
+        let (env, _) = try upgradeRig()
+        let finished = env.documents.appendingPathComponent("backup.part")
+        let own = env.documents.appendingPathComponent("mine.part")
+        let installer = env.documents.appendingPathComponent("Installers/installer.part")
+        let sameId = env.documents.appendingPathComponent("Installers/0123456789abcdef.part")
+        for url in [finished, own, installer, sameId] { try write("keep", url) }
+        let model = AppModel(env: env)
+        for url in [finished, own, installer, sameId] { XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), url.lastPathComponent) }
+        XCTAssertEqual(model.timeline.get("in-backup")?.state, .done)
+    }
+
+    func testAPartOfAPhoneThisOneHostsForIsKept() throws {
+        let (env, _) = try upgradeRig()
+        let part = env.documents.appendingPathComponent("Office PC/fedcba9876543210.part")
+        try write("half", part)
+        try write("{\"id\":\"fedcba9876543210\",\"done\":false}", env.folder.appendingPathComponent("Host/rust/incoming/fedcba9876543210.json"))
         _ = AppModel(env: env)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: top.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: part.path))
+    }
+
+    func testThePartSweepRunsOnce() throws {
+        let (env, _) = try upgradeRig()
+        _ = AppModel(env: env)
+        let later = env.documents.appendingPathComponent("Office PC/0123456789abcdef.part")
+        try write("later", later)
+        _ = AppModel(env: env)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: later.path))
     }
 
     func testNothingPairedShowsTheEmptyState() {

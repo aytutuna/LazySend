@@ -146,15 +146,21 @@ final class AppModel: ObservableObject {
     func removeOldParts() {
         guard !env.defaults.bool(forKey: Keys.sweptOldParts) else { return }
         let fm = FileManager.default
-        var folders = [env.documents]
-        folders += ((try? fm.contentsOfDirectory(at: env.documents, includingPropertiesForKeys: [.isDirectoryKey])) ?? [])
-            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
-        for folder in folders {
+        // Main's partial files: `<name>.part` in the Documents folder, which a row of a file still coming in names exactly, and `<id>.part` in the
+        // folder of a computer this phone is paired with. Nothing else is touched: not a finished file, not a folder of the person's own, and not a
+        // part of a phone this one hosts for, whose record (old or moved) is still kept.
+        let hosting = ["incoming", "rust/incoming"].flatMap {
+            (try? fm.contentsOfDirectory(atPath: env.folder.appendingPathComponent("Host/" + $0).path)) ?? []
+        }.map { ($0 as NSString).deletingPathExtension }
+        let inProgress = Set(timeline.entries.filter { $0.direction == .received && $0.state != .done && $0.state != .failed }.compactMap(\.fileName))
+        for url in (try? fm.contentsOfDirectory(at: env.documents, includingPropertiesForKeys: nil)) ?? [] where url.pathExtension == "part" {
+            if inProgress.contains(url.lastPathComponent) { try? fm.removeItem(at: url) }
+        }
+        for pc in store.pcs {
+            let folder = env.documents.appendingPathComponent(FileNames.clean(pc.name, fallback: "Computer"), isDirectory: true)
             for url in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] where url.pathExtension == "part" {
-                // Only what a row of this app named, or an id-named part in a computer's folder: never a file somebody else put there.
-                let named = timeline.entries.contains { $0.fileName?.hasSuffix(url.lastPathComponent) == true }
-                let byId = folder != env.documents && isValidId(url.deletingPathExtension().lastPathComponent)
-                if named || byId { try? fm.removeItem(at: url) }
+                let id = url.deletingPathExtension().lastPathComponent
+                if isValidId(id) && !hosting.contains(id) { try? fm.removeItem(at: url) }
             }
         }
         for entry in timeline.entries where entry.direction == .received && entry.fileName?.hasSuffix(".part") == true
