@@ -19,7 +19,7 @@ final class AppModelTests: XCTestCase {
         let host = model.env.support.appendingPathComponent("Incoming/\(pc.id)/Office PC", isDirectory: true)
         try FileManager.default.createDirectory(at: host, withIntermediateDirectories: true)
         try Data("whole".utf8).write(to: host.appendingPathComponent("whole.txt"))
-        try Data("half".utf8).write(to: host.appendingPathComponent("0123456789abcdef.part"))
+        try Data("half".utf8).write(to: host.appendingPathComponent("0123456789abcdef0123456789abcdef.part"))
         await model.remove(pc)
         XCTAssertEqual(try Data(contentsOf: model.env.documents.appendingPathComponent("whole.txt")), Data("whole".utf8))
         XCTAssertFalse(FileManager.default.fileExists(atPath: model.env.support.appendingPathComponent("Incoming/\(pc.id)").path))
@@ -47,7 +47,7 @@ final class AppModelTests: XCTestCase {
     func testAPartOfTheSwiftLinkIsSweptAndItsRowFails() throws {
         let (env, _) = try upgradeRig()
         let top = env.documents.appendingPathComponent("big.bin.part")
-        let gallery = env.documents.appendingPathComponent("Office PC/0123456789abcdef.part")
+        let gallery = env.documents.appendingPathComponent("Office PC/0123456789abcdef0123456789abcdef.part")
         try write("12345", top)
         try write("half", gallery)
         let model = AppModel(env: env)
@@ -62,7 +62,7 @@ final class AppModelTests: XCTestCase {
         let finished = env.documents.appendingPathComponent("backup.part")
         let own = env.documents.appendingPathComponent("mine.part")
         let installer = env.documents.appendingPathComponent("Installers/installer.part")
-        let sameId = env.documents.appendingPathComponent("Installers/0123456789abcdef.part")
+        let sameId = env.documents.appendingPathComponent("Installers/0123456789abcdef0123456789abcdef.part")
         for url in [finished, own, installer, sameId] { try write("keep", url) }
         let model = AppModel(env: env)
         for url in [finished, own, installer, sameId] { XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), url.lastPathComponent) }
@@ -71,9 +71,9 @@ final class AppModelTests: XCTestCase {
 
     func testAPartOfAPhoneThisOneHostsForIsKept() throws {
         let (env, _) = try upgradeRig()
-        let part = env.documents.appendingPathComponent("Office PC/fedcba9876543210.part")
+        let part = env.documents.appendingPathComponent("Office PC/fedcba9876543210fedcba9876543210.part")
         try write("half", part)
-        try write("{\"id\":\"fedcba9876543210\",\"done\":false}", env.folder.appendingPathComponent("Host/rust/incoming/fedcba9876543210.json"))
+        try write("{\"id\":\"fedcba9876543210fedcba9876543210\",\"done\":false}", env.folder.appendingPathComponent("Host/rust/incoming/fedcba9876543210fedcba9876543210.json"))
         _ = AppModel(env: env)
         XCTAssertTrue(FileManager.default.fileExists(atPath: part.path))
     }
@@ -81,7 +81,7 @@ final class AppModelTests: XCTestCase {
     func testThePartSweepRunsOnce() throws {
         let (env, _) = try upgradeRig()
         _ = AppModel(env: env)
-        let later = env.documents.appendingPathComponent("Office PC/0123456789abcdef.part")
+        let later = env.documents.appendingPathComponent("Office PC/0123456789abcdef0123456789abcdef.part")
         try write("later", later)
         _ = AppModel(env: env)
         XCTAssertTrue(FileManager.default.fileExists(atPath: later.path))
@@ -91,7 +91,7 @@ final class AppModelTests: XCTestCase {
         let (model, pc) = try pairedModel()
         let staged = model.env.support.appendingPathComponent("Incoming/\(pc.id)/Office PC/whole.txt")
         try write("whole", staged)
-        let part = model.env.support.appendingPathComponent("Incoming/\(pc.id)/Office PC/0123456789abcdef.part")
+        let part = model.env.support.appendingPathComponent("Incoming/\(pc.id)/Office PC/0123456789abcdef0123456789abcdef.part")
         try write("half", part)
         // No room for it: the Documents folder takes nothing.
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: model.env.documents.path)

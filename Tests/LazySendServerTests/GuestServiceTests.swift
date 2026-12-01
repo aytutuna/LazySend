@@ -432,7 +432,7 @@ final class GuestServiceTests: XCTestCase {
         }
         let folder = fixture.received.appendingPathComponent("Studio", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let part = folder.appendingPathComponent("0123456789abcdef.part")
+        let part = folder.appendingPathComponent("0123456789abcdef0123456789abcdef.part")
         try Data("half".utf8).write(to: part)
         try fixture.hosts.put(host("studio-one-0001"), secret: "a")
         try fixture.hosts.put(host("studio-two-0002"), secret: "b")
@@ -448,7 +448,7 @@ final class GuestServiceTests: XCTestCase {
         }
         let folder = fixture.received.appendingPathComponent("Studio", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let part = folder.appendingPathComponent("0123456789abcdef.part")
+        let part = folder.appendingPathComponent("0123456789abcdef0123456789abcdef.part")
         try Data("half".utf8).write(to: part)
         try fixture.hosts.put(host("studio-one-0001", "Studio"), secret: "a")
         try fixture.hosts.put(host("studio-two-0002", "STUDIO"), secret: "b")
@@ -460,12 +460,29 @@ final class GuestServiceTests: XCTestCase {
         let one = PairedPc(id: "studio-one-0001", name: "Pixel", fingerprint: Base64Url.encode(Data(repeating: 4, count: 32)), addresses: [], port: 1)
         let folder = fixture.received.appendingPathComponent("Pixel", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let part = folder.appendingPathComponent("0123456789abcdef.part")
+        let part = folder.appendingPathComponent("0123456789abcdef0123456789abcdef.part")
         try Data("half".utf8).write(to: part)
         try fixture.hosts.put(one, secret: "a")
         fixture.guest.hostedDeviceNames = { ["pixel"] }
         await fixture.guest.forget("studio-one-0001")
         XCTAssertTrue(FileManager.default.fileExists(atPath: part.path))
+    }
+
+    func testAReceivedFileCalledPartSurvivesTheSweepsAndARealStalePartDoesNot() async throws {
+        let pc = try await pairGuest()
+        try FileManager.default.createDirectory(at: hostFolder, withIntermediateDirectories: true)
+        let named = hostFolder.appendingPathComponent("archive01.part")
+        let real = hostFolder.appendingPathComponent("0123456789abcdef0123456789abcdef.part")
+        for url in [named, real] {
+            try Data("x".utf8).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3 * 24 * 3600)], ofItemAtPath: url.path)
+        }
+        let receiver = GuestReceiver(hostId: pc.id, guest: fixture.guest)
+        receiver.removeStaleParts()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: named.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: real.path))
+        await fixture.guest.forget(pc.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: named.path))
     }
 
     func testNoMoreThanSixteenComputersAreKept() async throws {

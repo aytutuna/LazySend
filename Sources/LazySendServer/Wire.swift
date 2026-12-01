@@ -15,6 +15,12 @@ enum ItemKind {
     static let file = "file"
 }
 
+/// An id the link core gives an item: 32 lowercase hexadecimal characters. A part file is `<item id>.part`, and only a name of this shape counts as
+/// one: a finished file somebody sent under a name like `archive01.part` is theirs, and is never taken for a part and deleted.
+public func isItemId(_ id: String) -> Bool {
+    id.utf8.count == 32 && id.utf8.allSatisfy { ($0 >= UInt8(ascii: "0") && $0 <= UInt8(ascii: "9")) || ($0 >= UInt8(ascii: "a") && $0 <= UInt8(ascii: "f")) }
+}
+
 public func isValidId(_ id: String?) -> Bool {
     guard let id = id, (8...64).contains(id.utf8.count) else { return false }
     return id.utf8.allSatisfy { byte in

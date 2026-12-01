@@ -143,14 +143,23 @@ final class ReceiveHandlerTests: XCTestCase {
 
     func testOldPartsGoAndFreshOnesStay() throws {
         let rig = rig()
-        let old = try stage(rig, "0123456789abcdef.part", "x")
-        let fresh = try stage(rig, "fedcba9876543210.part", "y")
+        let old = try stage(rig, "0123456789abcdef0123456789abcdef.part", "x")
+        let fresh = try stage(rig, "fedcba9876543210fedcba9876543210.part", "y")
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-2 * 24 * 3600)], ofItemAtPath: old.path)
         rig.handler.removeStaleParts()
         XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
         rig.handler.discardParts()
         XCTAssertFalse(FileManager.default.fileExists(atPath: fresh.path))
+    }
+
+    func testAFinishedFileCalledPartIsPlacedNotDeleted() throws {
+        let rig = rig()
+        let named = try stage(rig, "archive01.part", "mine")
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-9 * 24 * 3600)], ofItemAtPath: named.path)
+        rig.handler.removeStaleParts()
+        rig.handler.discardParts()
+        XCTAssertEqual(try Data(contentsOf: rig.folder.appendingPathComponent("archive01.part")), Data("mine".utf8))
     }
 
     func testAFullDiskIsToldOnceUntilAFileGetsThrough() async throws {

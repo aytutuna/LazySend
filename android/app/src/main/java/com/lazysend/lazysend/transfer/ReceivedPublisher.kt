@@ -23,7 +23,10 @@ class ReceivedPublisher(
     private val running = ConcurrentHashMap.newKeySet<String>()
 
     /** The finished files in staging, which are left from a run that stopped before they were placed. */
-    fun pending(): List<File> = staging.walkTopDown().filter { it.isFile && it.extension != "part" }.toList()
+    fun pending(): List<File> = staging.walkTopDown().filter { it.isFile && !isPart(it) }.toList()
+
+    /** A part is `<item id>.part`, the id being the 32 lowercase hex characters the core gives; a finished file may be called anything else, `archive01.part` included. */
+    private fun isPart(file: File): Boolean = file.extension == "part" && Regex("[0-9a-f]{32}").matches(file.nameWithoutExtension)
 
     /** Whether a staged file belongs to a library sync, by the folder the core filed it in. */
     fun isGallery(file: File): Boolean = file.parentFile?.parentFile?.name == "Gallery"

@@ -180,7 +180,7 @@ final class ReceiveHandler: SendCollectSink, @unchecked Sendable {
         var parts: [URL] = []
         guard let walker = fm.enumerator(at: staging, includingPropertiesForKeys: [.isRegularFileKey]) else { return ([], []) }
         for case let url as URL in walker where (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
-            if url.pathExtension == "part", isValidId(url.deletingPathExtension().lastPathComponent) {
+            if url.pathExtension == "part", isItemId(url.deletingPathExtension().lastPathComponent) {
                 parts.append(url)
             } else {
                 done.append(url)

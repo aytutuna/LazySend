@@ -59,9 +59,10 @@ class ReceivedPublisherTest {
 
     @Test
     fun unfinishedPartsAreNotPendingButFinishedFilesAre() {
-        stage("PC/0123.part", byteArrayOf(1))
+        stage("PC/0123456789abcdef0123456789abcdef.part", byteArrayOf(1))
         val done = stage("PC/Gallery/2021-03/b.jpg", byteArrayOf(2))
-        assertEquals(listOf(done), publisher.pending())
+        val named = stage("PC/archive01.part", byteArrayOf(4))
+        assertEquals(listOf(done, named).toSet(), publisher.pending().toSet())
         assertTrue(publisher.isGallery(done))
         assertFalse(publisher.isGallery(stage("PC/c.txt", byteArrayOf(3))))
     }

@@ -71,7 +71,7 @@ final class GuestReceiver: SendCollectSink, @unchecked Sendable {
         guard let directory = directory(named: name) else { return [] }
         // Gallery files are partly written under Gallery/YYYY-MM, so the walk goes down.
         guard let walker = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil) else { return [] }
-        return walker.compactMap { $0 as? URL }.filter { $0.pathExtension == "part" && isValidId($0.deletingPathExtension().lastPathComponent) }
+        return walker.compactMap { $0 as? URL }.filter { $0.pathExtension == "part" && isItemId($0.deletingPathExtension().lastPathComponent) }
     }
 
     /// The host was removed, so what it had begun is of no use. Another host, or a phone this computer hosts for, with the same name (the

@@ -161,7 +161,7 @@ final class AppModel: ObservableObject {
             let folder = env.documents.appendingPathComponent(FileNames.clean(pc.name, fallback: "Computer"), isDirectory: true)
             for url in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] where url.pathExtension == "part" {
                 let id = url.deletingPathExtension().lastPathComponent
-                if isValidId(id) && !hosting.contains(id) { try? fm.removeItem(at: url) }
+                if isItemId(id) && !hosting.contains(id) { try? fm.removeItem(at: url) }
             }
         }
         for entry in timeline.entries where entry.direction == .received && entry.fileName?.hasSuffix(".part") == true
