@@ -455,6 +455,22 @@ public class LinkContractTests
     }
 
     [Fact]
+    public async Task ATextSentTwiceWithTheSameIdIsStoredOnce()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await rig.PairAsync();
+        string id = Protocol.NewSendId();
+
+        await rig.Guest.SendTextAsync(rig.Host.DesktopId, "said once", CancellationToken.None, sendId: id);
+        await rig.Guest.SendTextAsync(rig.Host.DesktopId, "said once", CancellationToken.None, sendId: id);
+        await rig.Guest.SendLinkAsync(rig.Host.DesktopId, "https://alazy.app/send", CancellationToken.None, sendId: id + "x");
+        await rig.Guest.SendLinkAsync(rig.Host.DesktopId, "https://alazy.app/send", CancellationToken.None, sendId: id + "x");
+
+        Assert.Equal(["said once", null], rig.Host.History.Select(i => i.Text).Reverse());
+        Assert.Equal(2, rig.Host.History.Count);
+    }
+
+    [Fact]
     public async Task WhatTheHostReceivedIsStillThereAfterItRestarts()
     {
         await using var rig = await Rig.CreateAsync();

@@ -35,3 +35,27 @@ public class HostStoreTests
         Assert.Equal(["10.0.0.9", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "10.0.0.6", "10.0.0.7", "10.0.0.8"], merged);
     }
 }
+
+public class PendingSendsTests
+{
+    [Fact]
+    public void AnEntryWithoutASendIdGetsOneWhenLoaded()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "lazysend-pending-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir, "pending.json");
+        try
+        {
+            File.WriteAllText(path, "{\"sends\":[{\"hostId\":\"h\",\"path\":\"C:/a.bin\",\"size\":3,\"modified\":\"2026-01-01T00:00:00+00:00\",\"sha256\":\"ab\"}]}");
+
+            var send = Assert.Single(new PendingSends(path).Sends);
+
+            Assert.True(send.SendId.Length >= 16);
+            Assert.Equal(send.SendId, Assert.Single(new PendingSends(path).Sends).SendId);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+}

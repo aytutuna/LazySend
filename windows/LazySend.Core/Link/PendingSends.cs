@@ -22,9 +22,21 @@ public sealed class PendingSends
         _file = JsonFile.Load<PendingFile>(path);
         // A file that did not parse was moved aside by Load; one that parsed with entries that cannot be sent (no computer,
         // no path) is copied aside and those entries are left out, so start-up never meets them.
-        var usable = _file.Sends.Where(s => s is not null && !string.IsNullOrWhiteSpace(s.HostId) && !string.IsNullOrWhiteSpace(s.SendId)
-                                            && !string.IsNullOrWhiteSpace(s.Path)).ToList();
+        var usable = _file.Sends.Where(s => s is not null && !string.IsNullOrWhiteSpace(s.HostId) && !string.IsNullOrWhiteSpace(s.Path)).ToList();
+        // An entry from before sends carried an id gets one now.
+        bool named = false;
+        for (int i = 0; i < usable.Count; i++)
+        {
+            if (!string.IsNullOrWhiteSpace(usable[i].SendId)) continue;
+            usable[i] = usable[i] with { SendId = Protocol.NewSendId() };
+            named = true;
+        }
         Damaged = (existed && !File.Exists(path)) || usable.Count != _file.Sends.Count;
+        if (named && usable.Count == _file.Sends.Count)
+        {
+            _file.Sends = usable;
+            Save();
+        }
         if (usable.Count != _file.Sends.Count)
         {
             try

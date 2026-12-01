@@ -256,8 +256,9 @@ public sealed partial class AppModel
                 Notice?.Invoke(this, "That text is too long to send (the limit is 1 MiB).");
                 return false;
             }
+            string sendId = Protocol.NewSendId();
             SendToComputer(phone.Id, phone.Name, link ? TimelineKind.Link : TimelineKind.Text, sent, null,
-                           (stop, _) => link ? Guest.SendLinkAsync(phone.Id, sent, stop, clip) : Guest.SendTextAsync(phone.Id, sent, stop, clip));
+                           (stop, _) => link ? Guest.SendLinkAsync(phone.Id, sent, stop, clip, sendId) : Guest.SendTextAsync(phone.Id, sent, stop, clip, sendId));
             return true;
         }
         try

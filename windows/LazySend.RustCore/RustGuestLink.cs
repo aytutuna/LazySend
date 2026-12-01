@@ -228,11 +228,12 @@ public sealed class RustGuestLink : IDisposable
 
     // ---- sending
 
-    public Task SendTextAsync(string hostId, string text, CancellationToken cancellation, bool clip = false) =>
-        SendAsync(hostId, cancellation, (session, _) => session.SendText(text, clip));
+    /// <summary>The same <paramref name="sendId"/> sent again is stored once by the computer.</summary>
+    public Task SendTextAsync(string hostId, string text, CancellationToken cancellation, bool clip = false, string? sendId = null) =>
+        SendAsync(hostId, cancellation, (session, _) => session.SendTextAs(text, clip, sendId ?? Protocol.NewSendId()));
 
-    public Task SendLinkAsync(string hostId, string url, CancellationToken cancellation, bool clip = false) =>
-        SendAsync(hostId, cancellation, (session, _) => session.SendLink(url, clip));
+    public Task SendLinkAsync(string hostId, string url, CancellationToken cancellation, bool clip = false, string? sendId = null) =>
+        SendAsync(hostId, cancellation, (session, _) => session.SendLinkAs(url, clip, sendId ?? Protocol.NewSendId()));
 
     public async Task SendFileAsync(string hostId, string path, IProgress<long>? progress, CancellationToken cancellation, bool clip = false)
     {
