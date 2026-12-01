@@ -29,7 +29,7 @@ signer="$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)/apksigner"
 adb uninstall com.lazysend.lazysend > /dev/null 2>&1
 adb install "$apk" || exit 1
 adb logcat -c
-adb shell am start -n com.lazysend.lazysend/.MainActivity
+adb shell am start -n com.lazysend.lazysend/.MainActivity --ez checkScanner true
 sleep 20
 if [ -z "$(adb shell pidof com.lazysend.lazysend)" ] || adb logcat -d | grep -q "FATAL EXCEPTION"; then
   echo "the release build did not stay up"
@@ -40,8 +40,9 @@ if ! adb logcat -d -s LazySend:I | grep -q "link core open"; then
   echo "the release build never opened the link core"
   status=1
 fi
-if ! adb logcat -d -s LazySend:I | grep -q "scanner open"; then
-  echo "the release build never opened the scanner"
+if ! adb logcat -d -s LazySend:I | grep -q "scanner ready"; then
+  echo "the release build never loaded the corner model and ONNX Runtime"
+  adb logcat -d -s LazySend:E | tail -5
   status=1
 fi
 adb uninstall com.lazysend.lazysend > /dev/null 2>&1

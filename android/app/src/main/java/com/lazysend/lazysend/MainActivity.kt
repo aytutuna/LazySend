@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -55,6 +56,7 @@ import com.lazysend.lazysend.ui.PairScreen
 import com.lazysend.lazysend.ui.PcsScreen
 import com.lazysend.lazysend.ui.PhotoAccess
 import com.lazysend.lazysend.ui.ReceiveScreen
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 
@@ -69,6 +71,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Read before the view model is first used, which builds the scan model with or without the demo.
         if (BuildConfig.DEBUG) ScanDemo.configure(intent)
+        // The release check on an emulator starts the app with this to see the corner model and ONNX Runtime open.
+        if (intent.getBooleanExtra("checkScanner", false)) {
+            lifecycleScope.launch(Dispatchers.Default) {
+                try {
+                    (application as LazySendApp).graph.scanner.ready()
+                    Log.i("LazySend", "scanner ready")
+                } catch (e: Exception) {
+                    Log.e("LazySend", "scanner did not open", e)
+                }
+            }
+        }
         enableEdgeToEdge()
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { model.watch() } }
         // The service that keeps hosting going with the screen off can only be started from the front.

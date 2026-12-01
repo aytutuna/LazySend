@@ -36,7 +36,7 @@ class AppGraph(private val app: Application) {
     val timeline = Timeline(File(app.filesDir, "timeline.json"))
     val settings = AppSettings(app)
 
-    /** One scanner for the process, so a new view model does not read the 16 MB model again. */
+    /** One scanner for the process, so a new view model does not read the 13 MB model again. */
     val scanner by lazy { Scanners.create(app) }
     val files = MediaFiles(app)
     val notifications = Notifications(app)
