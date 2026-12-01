@@ -17,9 +17,14 @@ public enum JpegEncoder {
     }
 
     private static func grayImage(_ image: RgbaImage) -> CGImage? {
-        let luma = GrayImage.luma(image)
-        guard let provider = CGDataProvider(data: Data(luma.pixels) as CFData) else { return nil }
-        return CGImage(width: luma.width, height: luma.height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: luma.width,
+        let count = image.width * image.height
+        var luma = [UInt8](repeating: 0, count: count)
+        for p in 0..<count {
+            let i = p * 4
+            luma[p] = UInt8((299 * Int(image.pixels[i]) + 587 * Int(image.pixels[i + 1]) + 114 * Int(image.pixels[i + 2]) + 500) / 1000)
+        }
+        guard let provider = CGDataProvider(data: Data(luma) as CFData) else { return nil }
+        return CGImage(width: image.width, height: image.height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: image.width,
                        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
                        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }

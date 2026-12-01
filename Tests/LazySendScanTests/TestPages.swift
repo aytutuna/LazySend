@@ -37,20 +37,4 @@ enum TestPages {
     static func clamp(_ value: Int) -> UInt8 {
         UInt8(min(255, max(0, value)))
     }
-
-    /// A gray page as an RGBA scan at `factor` times the resolution (each pixel repeated).
-    static func enlarged(_ page: GrayImage, _ factor: Int) -> RgbaImage {
-        let w = page.width * factor, h = page.height * factor
-        var rgba = [UInt8](repeating: 255, count: w * h * 4)
-        for y in 0..<h {
-            for x in 0..<w {
-                let v = page.pixels[(y / factor) * page.width + x / factor]
-                let i = (y * w + x) * 4
-                rgba[i] = v
-                rgba[i + 1] = v
-                rgba[i + 2] = v
-            }
-        }
-        return RgbaImage(width: w, height: h, pixels: rgba)
-    }
 }

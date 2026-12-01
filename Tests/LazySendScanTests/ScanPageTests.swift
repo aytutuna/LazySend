@@ -3,10 +3,13 @@ import Foundation
 import ImageIO
 import PDFKit
 import XCTest
+import LazyScanFfi
 @testable import LazySendScan
 
+/// The pages the scanner makes, through its binding (without the corner model, which cuts along the corners it is given).
 final class ScanPageTests: XCTestCase {
     private let truth = PhotoScenes.woodMap.corners(PhotoScenes.pageWidth, PhotoScenes.pageHeight)
+    private let scanner = LazyScanFfi.Scanner()
 
     private func jpegSize(_ data: Data) throws -> (width: Int, height: Int, components: Int) {
         let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
@@ -17,36 +20,31 @@ final class ScanPageTests: XCTestCase {
 
     func testAPhotoIsCutOutAlongItsCornersAndKeepsThemForALaterCut() throws {
         let photo = PhotoScenes.woodScene()
-        let page = try XCTUnwrap(PagePipeline.page(photo: photo, corners: truth, filter: .enhanced))
+        let page = try XCTUnwrap(scanner.page(photo: photo, corners: truth, filter: .enhanced))
         XCTAssertEqual(page.corners, truth)
         let size = try jpegSize(page.jpeg)
         XCTAssertEqual(size.width, page.width)
         XCTAssertEqual(size.height, page.height)
         // An A4 sheet: 1.414 times as long as wide.
         XCTAssertEqual(Double(page.height) / Double(page.width), 1.4142, accuracy: 0.06)
-        XCTAssertTrue((PagePipeline.minDPI...PagePipeline.maxDPI).contains(page.dpi))
+        XCTAssertTrue((50...1200).contains(page.dpi))
     }
 
     func testGrayAndBlackAndWhiteFiltersMakeOneComponentJpegsAndOriginalKeepsColour() throws {
         let photo = PhotoScenes.woodScene()
         for filter in [CaptureFilter.grayscale, .blackAndWhite] {
-            let page = try XCTUnwrap(PagePipeline.page(photo: photo, corners: truth, filter: filter))
+            let page = try XCTUnwrap(scanner.page(photo: photo, corners: truth, filter: filter))
             XCTAssertTrue(page.gray, "\(filter)")
             XCTAssertEqual(try jpegSize(page.jpeg).components, 1, "\(filter)")
         }
-        let original = try XCTUnwrap(PagePipeline.page(photo: photo, corners: truth, filter: .original))
+        let original = try XCTUnwrap(scanner.page(photo: photo, corners: truth, filter: .original))
         XCTAssertFalse(original.gray)
         XCTAssertEqual(try jpegSize(original.jpeg).components, 3)
-        var options = PerspectiveOptions()
-        options.maxLongSide = PagePipeline.maxLongSide
-        let cut = try XCTUnwrap(PerspectiveCorrector.correct(photo, quad: Quad.fromCorners(truth.corners), options: options))
-        XCTAssertEqual(original.width, cut.image.width)
-        XCTAssertEqual(original.height, cut.image.height)
     }
 
     func testTheWholePhotoIsOnlyFiltered() throws {
         let photo = PhotoScenes.woodScene()
-        let page = try XCTUnwrap(PagePipeline.wholePage(photo: photo, filter: .original))
+        let page = try XCTUnwrap(scanner.wholePage(photo: photo, filter: .original))
         XCTAssertEqual(page.width, photo.width)
         XCTAssertEqual(page.height, photo.height)
         XCTAssertEqual(page.corners, PageFinder.wholePhoto(width: photo.width, height: photo.height))
@@ -56,22 +54,36 @@ final class ScanPageTests: XCTestCase {
         let photo = PhotoScenes.woodScene()
         let line = Quad(topLeft: CGPoint(x: 10, y: 10), topRight: CGPoint(x: 10, y: 10),
                         bottomRight: CGPoint(x: 10, y: 10), bottomLeft: CGPoint(x: 10, y: 10))
-        XCTAssertNil(PagePipeline.page(photo: photo, corners: line, filter: .enhanced))
+        XCTAssertNil(scanner.page(photo: photo, corners: line, filter: .enhanced))
     }
 
-    func testThePageDpiIsKeptWithinItsLimits() {
-        XCTAssertEqual(PagePipeline.pageDPI(12, longSide: 1000), 50)
-        XCTAssertEqual(PagePipeline.pageDPI(5000, longSide: 1000), 1200)
-        XCTAssertEqual(PagePipeline.pageDPI(199.6, longSide: 1000), 200)
+    /// A scanner that fails, as a panic in the Rust core surfaces: the page is not made, nothing crashes.
+    private final class Failing: ScannerProtocol, @unchecked Sendable {
+        func findPage(photo: ScanImage) throws -> PageFound { throw ScanError.Model(reason: "panic") }
+        func makePage(photo: ScanImage, corners: ScanQuad, filter: ScanFilter, region: String?) throws -> CutPage? {
+            throw ScanError.Invalid(reason: "panic")
+        }
+        func makeWholePage(photo: ScanImage, filter: ScanFilter, region: String?) throws -> CutPage? {
+            throw ScanError.Invalid(reason: "panic")
+        }
+        func ready() throws { throw ScanError.Model(reason: "panic") }
     }
 
-    func testAPageThatMatchedNoPaperTakesTheUsualSheetsLongSide() {
+    func testAScannerThatFailsMakesNoPageAndFindsTheEditorsStart() {
+        let photo = PhotoScenes.woodScene()
+        let failing = Failing()
+        XCTAssertNil(failing.page(photo: photo, corners: truth, filter: .enhanced))
+        XCTAssertNil(failing.wholePage(photo: photo, filter: .enhanced))
+        let found = failing.find(photo)
+        XCTAssertFalse(found.clear)
+        XCTAssertEqual(found.corners, PageFinder.startCorners(width: photo.width, height: photo.height))
+    }
+
+    func testAPageThatMatchedNoPaperTakesTheUsualSheetsLongSide() throws {
         // 2339 px on A4's 11.69 in is 200 dpi, where Letter's 11 in makes it 213: never a made-up 15 in page.
-        XCTAssertEqual(PagePipeline.pageDPI(nil, longSide: 2339, region: "DE"), 200)
-        XCTAssertEqual(PagePipeline.pageDPI(Double.nan, longSide: 2339, region: "DE"), 200)
-        XCTAssertEqual(PagePipeline.pageDPI(nil, longSide: 2339, region: "us"), 213)
-        XCTAssertEqual(PagePipeline.pageDPI(nil, longSide: 3000, region: nil), 257)
-        XCTAssertEqual(PagePipeline.pageDPI(nil, longSide: 100, region: "CA"), 50)
+        let photo = RgbaImage.filled(width: 2339, height: 40, r: 120, g: 120, b: 120).toScan()
+        XCTAssertEqual(try XCTUnwrap(scanner.makeWholePage(photo: photo, filter: .original, region: "DE")).dpi, 200)
+        XCTAssertEqual(try XCTUnwrap(scanner.makeWholePage(photo: photo, filter: .original, region: "us")).dpi, 213)
     }
 
     func testAPhotoFromTheCameraIsReadUprightByItsOrientationTag() throws {

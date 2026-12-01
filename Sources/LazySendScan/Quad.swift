@@ -8,7 +8,7 @@ import Foundation
 /// going clockwise. The names say where the corners are in the image, not which way up the
 /// page's text reads. Near the turn where two edges' midpoints are equally high (a W × H sheet turned
 /// by atan(H / W)), a slight turn names the corners from the next edge: to tell whether two quads are
-/// the same outline, compare them from every starting corner (`CaptureStability.movement`), not corner
+/// the same outline, compare them from every starting corner (`Quad.maxCornerDistance`), not corner
 /// by corner.
 public struct Quad: Equatable, Codable, Sendable {
     public var topLeft: CGPoint

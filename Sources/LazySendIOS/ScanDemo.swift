@@ -45,30 +45,40 @@ enum ScanDemo {
 
     /// What the tracker would say of a page that holds still, for the status line and the shutter's ring.
     static var update: LiveQuadUpdate {
-        LiveQuadUpdate(outline: LiveQuadTracker.normalized(outline, width: width, height: height), state: .steadying,
+        LiveQuadUpdate(outline: outline.scaled(1 / Double(width), 1 / Double(height)), state: .steadying,
                        progress: 0.7, timestampMs: 0, isSteady: true)
     }
 
-    /// The model's stand-in: four spots on the page's corners.
-    static var finder: CornerModel? { unsure ? nil : Model() }
+    /// The model's stand-in: the page found where it is drawn, or not at all when unsure; `real` cuts the pages out.
+    static func scanner(over real: ScannerProtocol) -> ScannerProtocol {
+        Stand(real: real)
+    }
 
-    private struct Model: CornerModel {
-        static let side = 64
+    private final class Stand: ScannerProtocol, @unchecked Sendable {
+        let real: ScannerProtocol
 
-        func heatmaps(_ input: [Float]) -> CornerHeatmaps? {
-            let side = Model.side
-            var values = [Float](repeating: 0, count: side * side * 4)
-            for (channel, corner) in ScanDemo.outline.corners.enumerated() {
-                let cx = Double(corner.x) / Double(ScanDemo.width) * Double(side)
-                let cy = Double(corner.y) / Double(ScanDemo.height) * Double(side)
-                for row in 0..<side {
-                    for column in 0..<side {
-                        let dx = Double(column) + 0.5 - cx, dy = Double(row) + 0.5 - cy
-                        values[channel * side * side + row * side + column] = Float(0.9 * exp(-(dx * dx + dy * dy) / 8))
-                    }
-                }
+        init(real: ScannerProtocol) {
+            self.real = real
+        }
+
+        func findPage(photo: ScanImage) throws -> PageFound {
+            if ScanDemo.unsure {
+                let start = PageFinder.startCorners(width: Int(photo.width), height: Int(photo.height))
+                return PageFound(corners: start.toScan(), clear: false)
             }
-            return CornerHeatmaps(values: values, width: side, height: side)
+            return PageFound(corners: ScanDemo.outline.toScan(), clear: true)
+        }
+
+        func makePage(photo: ScanImage, corners: ScanQuad, filter: ScanFilter, region: String?) throws -> CutPage? {
+            try real.makePage(photo: photo, corners: corners, filter: filter, region: region)
+        }
+
+        func makeWholePage(photo: ScanImage, filter: ScanFilter, region: String?) throws -> CutPage? {
+            try real.makeWholePage(photo: photo, filter: filter, region: region)
+        }
+
+        func ready() throws {
+            try real.ready()
         }
     }
 
@@ -124,7 +134,7 @@ struct DemoCameraFrame: View {
 
     private func outline(in size: CGSize) -> Path {
         var path = Path()
-        let corners = LiveQuadTracker.normalized(ScanDemo.outline, width: ScanDemo.width, height: ScanDemo.height).corners
+        let corners = ScanDemo.outline.scaled(1 / Double(ScanDemo.width), 1 / Double(ScanDemo.height)).corners
         guard let first = corners.first else { return path }
         path.move(to: CGPoint(x: first.x * size.width, y: first.y * size.height))
         for corner in corners.dropFirst() {
