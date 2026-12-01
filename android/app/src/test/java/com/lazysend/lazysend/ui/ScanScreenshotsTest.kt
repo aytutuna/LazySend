@@ -20,16 +20,15 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.lazysend.lazysend.scan.CaptureFilter
-import com.lazysend.lazysend.scan.CapturePlacement
-import com.lazysend.lazysend.scan.CaptureQuality
-import com.lazysend.lazysend.scan.CaptureState
 import com.lazysend.lazysend.scan.CornerEditorModel
 import com.lazysend.lazysend.scan.CornerRequest
+import com.lazysend.lazysend.scan.FakeScanner
+import com.lazysend.lazysend.scan.QuietLive
 import com.lazysend.lazysend.scan.LiveQuadUpdate
-import com.lazysend.lazysend.scan.PagePipeline
 import com.lazysend.lazysend.scan.ScanDemo
 import com.lazysend.lazysend.scan.ScanFrameFeed
 import com.lazysend.lazysend.scan.ScanModel
+import com.lazysend.lazysend.scan.page
 import com.lazysend.lazysend.scan.ViewSize
 import com.lazysend.lazysend.transfer.PhotoFormat
 import java.io.File
@@ -41,6 +40,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import uniffi.lazy_scan_ffi.CapturePlacement
+import uniffi.lazy_scan_ffi.CaptureQuality
+import uniffi.lazy_scan_ffi.CaptureState
 
 /** The scan mode of the camera tab, its pages sheet and the corner editor, over a drawn page in place of the camera. */
 @RunWith(RobolectricTestRunner::class)
@@ -53,7 +55,7 @@ class ScanScreenshotsTest {
     private val pcs = listOf(PcRow("desktop-0001", "Aytu's PC", "USB"))
     private val steady = ScanDemo.update
     private val moving = LiveQuadUpdate(
-        steady.outline, CaptureState.Moving, 0.0, 0.0, isSteady = false, placement = CapturePlacement.Far,
+        steady.outline, CaptureState.MOVING, 0.0, 0.0, isSteady = false, placement = CapturePlacement.FAR,
     )
 
     private fun capture(name: String, content: @Composable () -> Unit) {
@@ -64,12 +66,13 @@ class ScanScreenshotsTest {
 
     private fun model(live: LiveQuadUpdate?, filters: List<CaptureFilter> = emptyList()): ScanModel {
         val scan = ScanModel(
-            CoroutineScope(Dispatchers.Unconfined), null, null, ScanFrameFeed(null), { "" }, Dispatchers.Unconfined, fixedLive = live,
+            CoroutineScope(Dispatchers.Unconfined), null, FakeScanner(), QuietLive, ScanFrameFeed(QuietLive), { "" }, Dispatchers.Unconfined,
+            fixedLive = live,
         )
         scan.camera = ScanDemo.camera
         scan.hasTarget = true
         for (filter in filters) {
-            val page = PagePipeline.page(ScanDemo.frame, ScanDemo.outline, filter)!!
+            val page = FakeScanner().page(ScanDemo.frame, ScanDemo.outline, filter)!!
             scan.add(page, ScanDemo.photo)
         }
         if (live != null) scan.setLive(attached = true, covered = false)
@@ -107,7 +110,7 @@ class ScanScreenshotsTest {
 
     @Test
     fun scanBlurry() = capture("scan-blurry") {
-        Scanning(model(steady.copy(quality = CaptureQuality.Blurry, progress = 0.4), emptyList()))
+        Scanning(model(steady.copy(quality = CaptureQuality.BLURRY, progress = 0.4), emptyList()))
     }
 
     @Test

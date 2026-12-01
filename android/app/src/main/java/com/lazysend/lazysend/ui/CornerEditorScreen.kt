@@ -340,9 +340,6 @@ private fun act(label: Int, changed: () -> Unit, move: () -> Unit) = CustomAcces
     true
 }
 
-/** The photo made at most 4096 pixels long, so a 12 MP photo is shown whole and the magnifier zooms its own pixels. */
-private fun RgbaImage.forDisplay(): Bitmap {
-    val long = max(width, height)
-    val shown = if (long <= 4096) this else (4096.0 / long).let { resized(max(1, (width * it).toInt()), max(1, (height * it).toInt())) }
-    return Bitmap.createBitmap(shown.width, shown.height, Bitmap.Config.ARGB_8888).also { it.copyPixelsFromBuffer(ByteBuffer.wrap(shown.pixels)) }
-}
+/** The photo as a bitmap; `PhotoReader` has made it at most 4096 pixels long, so a 12 MP photo is shown whole and the magnifier zooms its own pixels. */
+private fun RgbaImage.forDisplay(): Bitmap =
+    Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { it.copyPixelsFromBuffer(ByteBuffer.wrap(pixels)) }

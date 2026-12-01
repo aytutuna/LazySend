@@ -41,6 +41,7 @@ import com.lazysend.lazysend.transfer.photoName
 import com.lazysend.lazysend.transfer.scanName
 import java.io.File
 import uniffi.lazy_link_ffi.SendFailure
+import uniffi.lazy_scan_ffi.LiveScanner
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -117,11 +118,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             ScanPageStore(File(app.noBackupFilesDir, "scan-pages"))
         }
-        val finder = if (demo) ScanDemo.finder() else graph.cornerModel
+        val live = LiveScanner(graph.scanner)
+        val scanner = if (demo) ScanDemo.scanner(graph.scanner) else graph.scanner
         val power = app.getSystemService(PowerManager::class.java)
         val warm = { Build.VERSION.SDK_INT >= 29 && power.currentThermalStatus >= PowerManager.THERMAL_STATUS_LIGHT }
         val model = ScanModel(
-            viewModelScope, store, finder, ScanFrameFeed(finder, warm), ::sendScan,
+            viewModelScope, store, scanner, live, ScanFrameFeed(live, warm), ::sendScan,
             disk = Dispatchers.IO.limitedParallelism(1), fixedLive = if (demo) ScanDemo.update else null,
         )
         if (demo) model.camera = ScanDemo.camera

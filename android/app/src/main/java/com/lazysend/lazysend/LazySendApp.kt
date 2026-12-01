@@ -11,7 +11,7 @@ import com.lazysend.lazysend.data.Timeline
 import com.lazysend.lazysend.host.HostAdvertiser
 import com.lazysend.lazysend.host.HostController
 import com.lazysend.lazysend.host.HostIdentity
-import com.lazysend.lazysend.scan.CornerModels
+import com.lazysend.lazysend.scan.Scanners
 import com.lazysend.lazysend.transfer.AssetFiles
 import com.lazysend.lazysend.transfer.Clipper
 import com.lazysend.lazysend.transfer.MediaAssets
@@ -36,8 +36,8 @@ class AppGraph(private val app: Application) {
     val timeline = Timeline(File(app.filesDir, "timeline.json"))
     val settings = AppSettings(app)
 
-    /** One session for the process, so a new view model does not read the 16 MB model again. */
-    val cornerModel by lazy { CornerModels.fromAssets(app) }
+    /** One scanner for the process, so a new view model does not read the 16 MB model again. */
+    val scanner by lazy { Scanners.create(app) }
     val files = MediaFiles(app)
     val notifications = Notifications(app)
     private val clipper = Clipper(app)

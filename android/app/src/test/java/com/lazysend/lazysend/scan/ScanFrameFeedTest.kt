@@ -9,6 +9,7 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.impl.TagBundle
 import androidx.camera.core.impl.utils.ExifData
 import java.nio.ByteBuffer
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -16,6 +17,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import uniffi.lazy_scan_ffi.CapturePlacement
+import uniffi.lazy_scan_ffi.CaptureQuality
+import uniffi.lazy_scan_ffi.CaptureState
+import uniffi.lazy_scan_ffi.LiveScannerInterface
+import uniffi.lazy_scan_ffi.LiveUpdate
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = android.app.Application::class)
@@ -72,6 +78,36 @@ class ScanFrameFeedTest {
     }
 
     /** A [w] x [h] frame whose pixel (x, y) is (x * 10, y * 10, 7) with [stride] bytes a row, the padding 99. */
+    /** The scanner's side of the feed's calls: it passes frames over the way the tracker does and notes what it was asked. */
+    private class FakeLive : LiveScannerInterface {
+        var warmAsked = false
+        var frames = ArrayList<Frame>()
+        private var last: Double? = null
+
+        class Frame(val bytes: ByteArray, val width: UInt, val height: UInt, val stride: UInt, val rotation: Int, val ms: Double)
+
+        override fun due(timestampMs: Double, warm: Boolean): Boolean {
+            warmAsked = warm
+            val gap = if (warm) 225.0 else 90.0
+            val before = last
+            return before == null || timestampMs < before || timestampMs - before >= gap
+        }
+
+        override fun process(frame: ByteArray, width: UInt, height: UInt, rowStride: UInt, rotationDegrees: Int, timestampMs: Double): LiveUpdate? {
+            last = timestampMs
+            frames.add(Frame(frame, width, height, rowStride, rotationDegrees, timestampMs))
+            return LiveUpdate(null, CaptureState.NO_PAGE, 0.0, timestampMs, false, false, CaptureQuality.GOOD, CapturePlacement.FINE, false)
+        }
+
+        override fun reset() {}
+
+        override fun markCaptured() {}
+
+        override fun rearm() {}
+
+        override fun pause() {}
+    }
+
     private fun frame(w: Int, h: Int, stride: Int): ByteArray {
         val bytes = ByteArray(stride * h) { 99 }
         for (y in 0 until h) {
@@ -87,56 +123,45 @@ class ScanFrameFeedTest {
     }
 
     @Test
-    fun aFrameWithPaddedRowsKeepsItsPixelsAndChannelOrder() {
-        val feed = ScanFrameFeed(null)
-        var got: ScanFrame? = null
+    fun aFrameIsHandedOverAsTheSensorGaveItWithItsRowsTurnAndTime() {
+        val live = FakeLive()
+        val feed = ScanFrameFeed(live)
+        var got: LiveQuadUpdate? = null
         feed.start { got = it }
-        feed.handle(frame(8, 4, 48), 8, 4, 48, 90, 1234.0)
-        val image = got!!.image
-        assertEquals(8, image.width)
-        assertEquals(4, image.height)
+        val bytes = frame(8, 4, 48)
+        feed.handle(bytes, 8, 4, 48, 90, 1234.0)
+        val sent = live.frames.single()
+        assertArrayEquals(bytes, sent.bytes)
+        assertEquals(listOf(8u, 4u, 48u), listOf(sent.width, sent.height, sent.stride))
+        assertEquals(90, sent.rotation)
+        assertEquals(1234.0, sent.ms, 0.0)
         assertEquals(1234.0, got!!.timestampMs, 0.0)
-        assertNull(got!!.page)
-        for (y in 0 until 4) {
-            for (x in 0 until 8) {
-                val o = (y * 8 + x) * 4
-                assertEquals(x * 10, image.pixels[o].toInt() and 0xFF)
-                assertEquals(y * 10, image.pixels[o + 1].toInt() and 0xFF)
-                assertEquals(7, image.pixels[o + 2].toInt() and 0xFF)
+        assertEquals(CaptureState.NO_PAGE, got!!.state)
+        assertNull(got!!.outline)
+    }
+
+    @Test
+    fun aFrameWorkedOnWhenTheFeedStopsIsNotHandedOn() {
+        val live = object : LiveScannerInterface by FakeLive() {
+            lateinit var feed: ScanFrameFeed
+
+            override fun process(frame: ByteArray, width: UInt, height: UInt, rowStride: UInt, rotationDegrees: Int, timestampMs: Double): LiveUpdate? {
+                feed.stop()
+                return LiveUpdate(null, CaptureState.NO_PAGE, 0.0, timestampMs, false, false, CaptureQuality.GOOD, CapturePlacement.FINE, false)
             }
         }
-    }
-
-    @Test
-    fun aBigFrameIsMadeSmallBeforeAnythingElse() {
-        val feed = ScanFrameFeed(null)
-        var got: ScanFrame? = null
-        feed.start { got = it }
-        feed.handle(ByteArray(1280 * 720 * 4), 1280, 720, 1280 * 4, 0, 0.0)
-        assertTrue(maxOf(got!!.image.width, got!!.image.height) <= LiveQuadTracker.ANALYSIS_LONG_SIDE)
-        assertEquals(1280.0 / 720, got!!.image.width.toDouble() / got!!.image.height, 0.05)
-    }
-
-    @Test
-    fun theModelSeesTheFrameUprightAndItsPageComesBackInTheSensorsFrame() {
-        // The demo's frame as a sensor gives it with the phone upright: turned a quarter counterclockwise, 480 x 360.
-        val sensor = ScanDemo.frame.rotatedQuarterTurns(3)
-        assertEquals(480, sensor.width)
-        val feed = ScanFrameFeed(ScanDemo.finder())
-        var got: ScanFrame? = null
-        feed.start { got = it }
-        feed.handle(sensor.pixels, sensor.width, sensor.height, sensor.width * 4, 90, 0.0)
-        val page = got!!.page!!
-        // An upright pixel (x, y) is the sensor's (y, width - x), the frame being 480 x 360 here and 360 x 480 upright.
-        val expected = ScanDemo.outline.corners.map { Pt(it.y, ScanDemo.WIDTH - it.x) }
-        for (corner in page.quad.corners) {
-            assertTrue("$corner", expected.any { Math.hypot(it.x - corner.x, it.y - corner.y) < 8 })
-        }
+        val feed = ScanFrameFeed(live)
+        live.feed = feed
+        var count = 0
+        feed.start { count++ }
+        feed.handle(frame(8, 4, 32), 8, 4, 32, 0, 0.0)
+        assertEquals(0, count)
     }
 
     @Test
     fun framesComeOnlyWhileStartedAndNotSoonerThanTheTrackerWantsThem() {
-        val feed = ScanFrameFeed(null)
+        val live = FakeLive()
+        val feed = ScanFrameFeed(live)
         val bytes = frame(8, 4, 32)
         var count = 0
         feed.analyze(FakeImage(bytes, 8, 4, 32, 0, 1_000_000_000))
@@ -161,11 +186,13 @@ class ScanFrameFeedTest {
     @Test
     fun aWarmPhoneAsksForFewerFrames() {
         var warm = true
-        val feed = ScanFrameFeed(null) { warm }
+        val live = FakeLive()
+        val feed = ScanFrameFeed(live) { warm }
         val bytes = frame(8, 4, 32)
         var count = 0
         feed.start { count++ }
         feed.analyze(FakeImage(bytes, 8, 4, 32, 0, 1_000_000_000))
+        assertTrue(live.warmAsked)
         feed.analyze(FakeImage(bytes, 8, 4, 32, 0, 1_100_000_000))
         assertEquals(1, count)
         warm = false
@@ -175,7 +202,7 @@ class ScanFrameFeedTest {
 
     @Test
     fun aFrameInAnotherFormatIsClosedAndPassedOver() {
-        val feed = ScanFrameFeed(null)
+        val feed = ScanFrameFeed(FakeLive())
         var count = 0
         feed.start { count++ }
         val yuv = FakeImage(ByteArray(64), 8, 4, 32, 0, 1_000_000_000, pixelFormat = 35)

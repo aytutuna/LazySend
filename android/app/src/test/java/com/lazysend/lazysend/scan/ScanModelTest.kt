@@ -22,6 +22,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import uniffi.lazy_scan_ffi.CaptureState
+import uniffi.lazy_scan_ffi.ScannerInterface
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -47,7 +49,7 @@ class ScanModelTest {
     private fun photo(shade: Int = 120) = RgbaImage.filled(120, 160, shade, shade, shade)
 
     private fun page(shade: Int = 120, id: UUID = UUID.randomUUID()) =
-        PagePipeline.wholePage(photo(shade), CaptureFilter.Original, id)!!
+        FakeScanner().wholePage(photo(shade), CaptureFilter.Original, id)!!
 
     private fun jpeg(shade: Int = 120) = JpegEncoder.encode(photo(shade), false)!!
 
@@ -59,14 +61,14 @@ class ScanModelTest {
 
     private fun TestScope.model(
         store: ScanPageStore? = null,
-        finder: CornerModel? = null,
+        scanner: ScannerInterface = FakeScanner(),
         send: suspend (List<ScanPage>) -> String = { "Scan.pdf" },
         clock: () -> Long = { 0L },
         fixedLive: LiveQuadUpdate? = null,
     ): ScanModel {
         val dispatcher = StandardTestDispatcher(testScheduler)
         // Not backgroundScope: advanceUntilIdle leaves the work of that one alone.
-        return ScanModel(CoroutineScope(dispatcher), store, finder, ScanFrameFeed(null), send, dispatcher, dispatcher, clock, fixedLive)
+        return ScanModel(CoroutineScope(dispatcher), store, scanner, QuietLive, ScanFrameFeed(QuietLive), send, dispatcher, dispatcher, clock, fixedLive)
     }
 
     private fun TestScope.modelWith(shades: List<Int>, store: ScanPageStore? = null): ScanModel {
@@ -78,7 +80,7 @@ class ScanModelTest {
     private fun ScanModel.ids() = pages.value.map { it.id }
 
     private fun update(shouldCapture: Boolean) =
-        LiveQuadUpdate(null, CaptureState.Captured, 1.0, 0.0, shouldCapture = shouldCapture)
+        LiveQuadUpdate(null, CaptureState.CAPTURED, 1.0, 0.0, shouldCapture = shouldCapture)
 
     @Test
     fun pagesAreShownInTheOrderTheyWereTakenAndKeptInTheStore() = runTest {
@@ -94,7 +96,7 @@ class ScanModelTest {
         val store = makeStore()
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = CoroutineScope(dispatcher)
-        val scan = ScanModel(scope, store, null, ScanFrameFeed(null), { "Scan.pdf" }, dispatcher, dispatcher)
+        val scan = ScanModel(scope, store, FakeScanner(), QuietLive, ScanFrameFeed(QuietLive), { "Scan.pdf" }, dispatcher, dispatcher)
         advanceUntilIdle()
         val page = page(10)
         scan.add(page, jpeg(10))
@@ -300,7 +302,7 @@ class ScanModelTest {
 
     @Test
     fun aClearlyFoundShotIsCutOutAtOnce() = runTest {
-        val scan = model(finder = ScanDemo.finder())
+        val scan = model(scanner = ScanDemo.scanner(FakeScanner()))
         scan.hasTarget = true
         scan.camera = FakeCamera(ScanDemo.photo)
         scan.shoot()
@@ -490,7 +492,7 @@ class ScanModelTest {
     @Test
     fun theFilterIsKeptForALaterCut() = runTest {
         val scan = model()
-        scan.add(PagePipeline.wholePage(photo(), CaptureFilter.Grayscale)!!, ByteArray(0))
+        scan.add(FakeScanner().wholePage(photo(), CaptureFilter.Grayscale)!!, ByteArray(0))
         assertEquals(CaptureFilter.Grayscale, scan.pages.value[0].filter)
         assertTrue(scan.pages.value[0].gray)
         assertNotNull(scan.thumbnail(scan.pages.value[0]))

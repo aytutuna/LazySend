@@ -3,7 +3,10 @@ package com.lazysend.lazysend.scan
 import android.content.Intent
 import android.graphics.Bitmap
 import kotlin.math.abs
-import kotlin.math.exp
+import uniffi.lazy_scan_ffi.CaptureState
+import uniffi.lazy_scan_ffi.PageFound
+import uniffi.lazy_scan_ffi.ScanImage
+import uniffi.lazy_scan_ffi.ScannerInterface
 
 /**
  * What scan mode shows in a debug build started with the extra `demoScan` (`adb shell am start -n ... --ez demoScan true`), for an
@@ -47,7 +50,7 @@ object ScanDemo {
 
     /** What the tracker would say of a page that holds still, for the status line and the shutter's ring. */
     val update = LiveQuadUpdate(
-        LiveQuadTracker.normalized(outline, WIDTH, HEIGHT), CaptureState.Steadying, 0.7, 0.0, isSteady = true,
+        outline.scaled(1.0 / WIDTH, 1.0 / HEIGHT), CaptureState.STEADYING, 0.7, 0.0, isSteady = true,
     )
 
     val camera = object : ScanCamera {
@@ -59,22 +62,12 @@ object ScanDemo {
     /** The frame to show in place of the viewfinder. */
     fun picture(): Bitmap? = photo.toThumbnail(HEIGHT)
 
-    /** The model's stand-in: four spots on the page's corners. */
-    fun finder(): CornerModel? = if (unsure) null else CornerModel { _ ->
-        val side = 64
-        val values = FloatArray(side * side * 4)
-        for ((channel, corner) in outline.corners.withIndex()) {
-            val cx = corner.x / WIDTH * side
-            val cy = corner.y / HEIGHT * side
-            for (row in 0 until side) {
-                for (column in 0 until side) {
-                    val dx = column + 0.5 - cx
-                    val dy = row + 0.5 - cy
-                    values[channel * side * side + row * side + column] = (0.9 * exp(-(dx * dx + dy * dy) / 8)).toFloat()
-                }
-            }
+    /** The model's stand-in: the page found where it is drawn, or not at all when unsure; `real` cuts out the pages. */
+    fun scanner(real: ScannerInterface): ScannerInterface = object : ScannerInterface by real {
+        override fun findPage(photo: ScanImage): PageFound {
+            val corners = if (unsure) PageFinder.startCorners(photo.width.toInt(), photo.height.toInt()) else outline
+            return PageFound(corners.toScan(), !unsure)
         }
-        CornerHeatmaps(values, side, side)
     }
 
     private fun sample(px: Double, py: Double): Triple<Int, Int, Int> {

@@ -33,7 +33,7 @@ object OutlineMapping {
         val left = (viewWidth - width * factor) / 2
         val top = (viewHeight - height * factor) / 2
         return outline.corners.map { corner ->
-            // The same turn as `LiveQuadTracker.photoOutline`, point by point.
+            // The same turn the scanner puts a live outline through to find it in the photo (lazy-scan camera_turn), point by point.
             val x: Double
             val y: Double
             when (quarters) {

@@ -1,8 +1,13 @@
 package com.lazysend.lazysend.scan
 
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+
+/** Rounds halves away from zero, as Swift's `rounded()`. */
+internal fun roundHalfAway(value: Double): Double =
+    if (value < 0) -floor(-value + 0.5) else floor(value + 0.5)
 
 /** A width and a height in view units; also an offset. */
 data class ViewSize(val width: Double, val height: Double) {

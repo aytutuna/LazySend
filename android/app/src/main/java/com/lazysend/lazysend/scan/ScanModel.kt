@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.lazy_scan_ffi.LiveScannerInterface
+import uniffi.lazy_scan_ffi.ScannerInterface
 
 /** A shot or a page waiting for the corner editor: the photo upright, the corners to start from and what the answer is for. */
 class CornerRequest(
@@ -71,7 +73,8 @@ sealed interface ScanProblem {
 class ScanModel(
     private val scope: CoroutineScope,
     private val store: ScanPageStore?,
-    private val finder: CornerModel?,
+    private val scanner: ScannerInterface,
+    private val tracker: LiveScannerInterface,
     val feed: ScanFrameFeed,
     private val sendPages: suspend (List<ScanPage>) -> String,
     private val disk: CoroutineDispatcher,
@@ -124,11 +127,9 @@ class ScanModel(
     /** Set by the camera screen while it shows the camera. */
     var camera: ScanCamera? = null
 
-    private val tracker = LiveQuadTracker()
     private var attached = false
     private var flowing = false
 
-    /** Auto waits this long after the camera starts, so opening the app over a page does not take it at once. */
     private var graceEnds = 0L
     private val thumbnails = HashMap<UUID, Bitmap>()
 
@@ -198,7 +199,7 @@ class ScanModel(
         if (attached != this.attached) {
             this.attached = attached
             if (attached) {
-                graceEnds = clock() + CaptureStability.AUTO_GRACE_MS.toLong()
+                graceEnds = clock() + AUTO_GRACE_MS
             } else {
                 feed.stop()
                 tracker.pause()
@@ -212,10 +213,7 @@ class ScanModel(
         flowing = flow
         when {
             fixedLive != null -> _live.value = if (flow) fixedLive else null
-            flow -> feed.start { frame ->
-                val update = tracker.process(frame) ?: return@start
-                scope.launch { apply(update) }
-            }
+            flow -> feed.start { update -> scope.launch { apply(update) } }
             else -> {
                 feed.stop()
                 tracker.pause()
@@ -260,7 +258,7 @@ class ScanModel(
                 return@launch
             }
             val outcome = try {
-                withContext(work) { read(data, filter, finder) }
+                withContext(work) { read(data, filter) }
             } catch (e: OutOfMemoryError) {
                 Outcome.Failed
             }
@@ -285,11 +283,11 @@ class ScanModel(
     }
 
     /** A shot read, its page looked for and, when it is found clearly, cut out; else the photo and the corners to start from. */
-    private fun read(data: ByteArray, filter: CaptureFilter, finder: CornerModel?): Outcome {
+    private fun read(data: ByteArray, filter: CaptureFilter): Outcome {
         val photo = PhotoReader.decode(data) ?: return Outcome.Failed
-        val found = PageFinder.find(photo, finder)
+        val found = scanner.find(photo)
         if (found.clear) {
-            PagePipeline.page(photo, found.corners, filter)?.let { return Outcome.Page(it) }
+            scanner.page(photo, found.corners, filter)?.let { return Outcome.Page(it) }
         }
         return Outcome.Corners(photo, found.corners)
     }
@@ -315,9 +313,9 @@ class ScanModel(
             val page = withContext(work) {
                 val id = request.replacing ?: UUID.randomUUID()
                 if (corners == null) {
-                    PagePipeline.wholePage(request.photo, request.filter, id)
+                    scanner.wholePage(request.photo, request.filter, id)
                 } else {
-                    PagePipeline.page(request.photo, corners, request.filter, id)
+                    scanner.page(request.photo, corners, request.filter, id)
                 }
             }
             _working.value = false
@@ -470,6 +468,9 @@ class ScanModel(
 
     companion object {
         private const val THUMBNAIL_SIDE = 360
+
+        /** Auto waits this long after the camera starts, so opening the app over a page does not take it at once. */
+        private const val AUTO_GRACE_MS = 1500L
 
         /** Frames are handed to the tracker while the analysis is bound and a sheet or the corner editor is not covering it. */
         fun flows(attached: Boolean, covered: Boolean) = attached && !covered

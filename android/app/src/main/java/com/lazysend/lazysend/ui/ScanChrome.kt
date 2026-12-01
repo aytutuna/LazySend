@@ -61,15 +61,15 @@ import androidx.compose.ui.unit.dp
 import com.lazysend.lazysend.R
 import com.lazysend.lazysend.data.TimelineEntry
 import com.lazysend.lazysend.scan.CaptureFilter
-import com.lazysend.lazysend.scan.CapturePlacement
-import com.lazysend.lazysend.scan.CaptureQuality
-import com.lazysend.lazysend.scan.CaptureState
 import com.lazysend.lazysend.scan.LiveQuadUpdate
 import com.lazysend.lazysend.scan.OutlineMapping
 import com.lazysend.lazysend.scan.PreviewScale
 import com.lazysend.lazysend.scan.ScanModel
 import com.lazysend.lazysend.scan.ScanPage
 import com.lazysend.lazysend.scan.ScanProblem
+import uniffi.lazy_scan_ffi.CapturePlacement
+import uniffi.lazy_scan_ffi.CaptureQuality
+import uniffi.lazy_scan_ffi.CaptureState
 
 private val Green = Color(0xFF34C759)
 private val Yellow = Color(0xFFFFCC00)
@@ -101,19 +101,19 @@ fun pagesText(count: Int): String = LocalContext.current.resources.getQuantitySt
  */
 @StringRes
 fun scanStatus(update: LiveQuadUpdate, auto: Boolean): Int? {
-    val followed = update.outline != null && (update.state == CaptureState.Moving || update.state == CaptureState.Steadying)
-    if (followed || update.placement == CapturePlacement.CutOff) {
+    val followed = update.outline != null && (update.state == CaptureState.MOVING || update.state == CaptureState.STEADYING)
+    if (followed || update.placement == CapturePlacement.CUT_OFF) {
         when (update.placement) {
-            CapturePlacement.Far -> return R.string.scan_closer
-            CapturePlacement.CutOff -> return R.string.scan_fit_page
-            CapturePlacement.Fine -> {}
+            CapturePlacement.FAR -> return R.string.scan_closer
+            CapturePlacement.CUT_OFF -> return R.string.scan_fit_page
+            CapturePlacement.FINE -> {}
         }
     }
-    if (auto && update.state == CaptureState.Steadying) {
+    if (auto && update.state == CaptureState.STEADYING) {
         return when (update.quality) {
-            CaptureQuality.Blurry -> if (update.suggestsShutter) R.string.scan_tap_shutter else R.string.scan_not_sharp
-            CaptureQuality.Dark -> R.string.scan_too_dark
-            CaptureQuality.Good -> R.string.scan_found
+            CaptureQuality.BLURRY -> if (update.suggestsShutter) R.string.scan_tap_shutter else R.string.scan_not_sharp
+            CaptureQuality.DARK -> R.string.scan_too_dark
+            CaptureQuality.GOOD -> R.string.scan_found
         }
     }
     return null
@@ -181,7 +181,7 @@ fun ScanChrome(
         hint != null -> stringResource(hint)
         else -> null
     }
-    val progress = if (auto && canShoot && live?.state == CaptureState.Steadying) live?.progress?.toFloat() ?: 0f else 0f
+    val progress = if (auto && canShoot && live?.state == CaptureState.STEADYING) live?.progress?.toFloat() ?: 0f else 0f
     val ring by animateFloatAsState(progress, tween(100, easing = LinearEasing), label = "ring")
 
     Column(Modifier.fillMaxSize().statusBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {

@@ -21,9 +21,10 @@ object JpegEncoder {
         val count = image.width * image.height
         val colors = IntArray(count)
         if (gray) {
-            val luma = GrayImage.luma(image).pixels
+            val p = image.pixels
             for (i in 0 until count) {
-                val v = luma[i].toInt() and 0xFF
+                val v = (299 * (p[i * 4].toInt() and 0xFF) + 587 * (p[i * 4 + 1].toInt() and 0xFF) +
+                    114 * (p[i * 4 + 2].toInt() and 0xFF) + 500) / 1000
                 colors[i] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
             }
         } else {
