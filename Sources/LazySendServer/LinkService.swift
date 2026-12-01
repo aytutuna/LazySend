@@ -222,7 +222,7 @@ public final class LinkService: @unchecked Sendable {
         StateMigration.relocateIncoming(in: rust, receiveRoot: settings.receiveRoot)
         let subnets = CachedSubnets()
         let platform = platform ?? LinkPlatform(addresses: { Peers.pairingAddresses() }, allowPeer: { address, local in
-            Peers.isServed(peer: address, local: local, subnets: subnets.subnets, subnets6: subnets.subnets6)
+            Peers.isServed(peer: address, local: local, addresses: subnets.addresses, subnets: subnets.subnets, subnets6: subnets.subnets6)
         })
         let hostSettings = SendHostSettings(stateDir: rust.path, receiveRoot: settings.receiveRoot.path, name: PairedDeviceStore.cleanName(name))
         return Prepared(settings: hostSettings, identity: identity, platform: platform, events: Events(), sendSettings: settings)

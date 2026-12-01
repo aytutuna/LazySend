@@ -105,19 +105,38 @@ final class MatchCodeTests: XCTestCase {
 
 final class ServedConnectionTests: XCTestCase {
     private let wifi = [Subnet(name: "en0", address: 0xC0A8_0105, prefix: 24)]
+    private let own: [[UInt8]] = [[192, 168, 1, 5], [0xFE, 0x80, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]]
+
+    private func served(_ peer: String, _ local: String) -> Bool {
+        Peers.isServed(peer: peer, local: local, addresses: own, subnets: wifi, subnets6: [])
+    }
 
     func testALoopbackOrHostInterfaceConnectionIsServed() {
-        XCTAssertTrue(Peers.isServed(peer: "127.0.0.1", local: "127.0.0.1", subnets: wifi, subnets6: []))
-        XCTAssertTrue(Peers.isServed(peer: "192.168.1.9", local: "192.168.1.5", subnets: wifi, subnets6: []))
+        XCTAssertTrue(served("127.0.0.1", "127.0.0.1"))
+        XCTAssertTrue(served("192.168.1.9", "192.168.1.5"))
+    }
+
+    func testALinkLocalAddressOfAHostInterfaceIsServed() {
+        XCTAssertTrue(served("fe80::9", "fe80::102:304:506:708"))
+    }
+
+    func testALinkLocalAddressOfAnotherInterfaceIsNot() {
+        // pdp_ip and utun interfaces have link-local addresses too, which no host interface owns.
+        XCTAssertFalse(served("fe80::9", "fe80::aaaa:bbbb:cccc:dddd"))
     }
 
     func testAConnectionToAnAddressOfAnotherInterfaceIsNot() {
-        // A Tailscale or cellular address of this device, reached by a peer that is itself "private".
-        XCTAssertFalse(Peers.isServed(peer: "10.0.0.8", local: "100.64.1.2", subnets: wifi, subnets6: []))
-        XCTAssertFalse(Peers.isServed(peer: "192.168.1.9", local: "10.7.7.7", subnets: wifi, subnets6: []))
+        XCTAssertFalse(served("10.0.0.8", "100.64.1.2"))
+        XCTAssertFalse(served("192.168.1.9", "10.7.7.7"))
     }
 
     func testAPeerOutsideTheNetworkIsNotServedOnAHostInterface() {
-        XCTAssertFalse(Peers.isServed(peer: "8.8.8.8", local: "192.168.1.5", subnets: wifi, subnets6: []))
+        XCTAssertFalse(served("8.8.8.8", "192.168.1.5"))
+    }
+
+    func testTheInterfacesOfThisDeviceAreReadWithoutScopeBytes() {
+        for address in Peers.hostInterfaceAddresses(phone: false) where address.count == 16 && address[0] == 0xFE && (address[1] & 0xC0) == 0x80 {
+            XCTAssertEqual(Array(address[2...3]), [0, 0])
+        }
     }
 }

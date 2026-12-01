@@ -60,22 +60,44 @@ public enum Peers {
         return subnets6.contains { $0.contains(b) }
     }
 
-    /// Whether a connection is served: it arrived on loopback or on an address of an interface this device hosts on (on a phone: Wi-Fi, wired
-    /// and hotspot, not cellular, Tailscale or a VPN), and the peer is on the network that address belongs to. The core listens on every
-    /// interface, so the interface is checked here.
-    public static func isServed(peer: String, local: String, subnets: [Subnet] = Peers.hostSubnets(), subnets6: [Subnet6] = Peers.hostSubnets6()) -> Bool {
-        let own = NWEndpoint.Host(local)
-        guard let bytes = bytes(own) else { return false }
-        let loopback = bytes.count == 4 ? bytes[0] == 127 : (bytes[0..<15].allSatisfy { $0 == 0 } && bytes[15] == 1)
-        var onHostInterface = loopback
-        if bytes.count == 4 {
-            let value = bytes.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
-            onHostInterface = onHostInterface || subnets.contains { $0.contains(value) }
-        } else {
-            onHostInterface = onHostInterface || subnets6.contains { $0.contains(bytes) }
+    /// The addresses of the interfaces this device hosts on (on a phone: en, bridge and ap, so Wi-Fi, wired and hotspot, not cellular, Tailscale
+    /// or a VPN), link-local ones included, as bytes with no scope. A computer hosts on every interface that is up.
+    public static func hostInterfaceAddresses(phone: Bool = Peers.onPhone) -> [[UInt8]] {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return [] }
+        defer { freeifaddrs(list) }
+        var found: [[UInt8]] = []
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let item = cursor {
+            cursor = item.pointee.ifa_next
+            let flags = item.pointee.ifa_flags
+            let name = String(cString: item.pointee.ifa_name)
+            guard flags & UInt32(IFF_UP) != 0, let address = item.pointee.ifa_addr else { continue }
+            if phone && !(name.hasPrefix("en") || name.hasPrefix("bridge") || name.hasPrefix("ap")) { continue }
+            switch Int32(address.pointee.sa_family) {
+            case AF_INET:
+                found.append(address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { withUnsafeBytes(of: $0.pointee.sin_addr) { Array($0) } })
+            case AF_INET6:
+                var bytes = address.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { withUnsafeBytes(of: $0.pointee.sin6_addr) { Array($0) } }
+                // The system keeps the interface index of a link-local address in two of its bytes; the core's address has none.
+                if bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80 { bytes[2] = 0; bytes[3] = 0 }
+                found.append(bytes)
+            default:
+                break
+            }
         }
-        let link = (bytes.count == 16 && (bytes[0] == 0xFE) && (bytes[1] & 0xC0) == 0x80)
-        guard onHostInterface || link else { return false }
+        return found
+    }
+
+    /// Whether a connection is served: it arrived on loopback or exactly on an address of an interface this device hosts on, and the peer is on
+    /// a local network. The core listens on every interface, so the interface is checked here, by the address the connection reached, not by
+    /// the shape of the address: a link-local address of a cellular or VPN interface is refused too.
+    public static func isServed(peer: String, local: String, addresses: [[UInt8]] = Peers.hostInterfaceAddresses(), subnets: [Subnet] = Peers.hostSubnets(),
+                                subnets6: [Subnet6] = Peers.hostSubnets6()) -> Bool {
+        guard var bytes = bytes(NWEndpoint.Host(local)) else { return false }
+        let loopback = bytes.count == 4 ? bytes[0] == 127 : (bytes[0..<15].allSatisfy { $0 == 0 } && bytes[15] == 1)
+        if bytes.count == 16 && bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80 { bytes[2] = 0; bytes[3] = 0 }
+        guard loopback || addresses.contains(bytes) else { return false }
         return isAllowed(NWEndpoint.Host(peer), subnets: subnets, subnets6: subnets6)
     }
 
@@ -165,6 +187,7 @@ public final class CachedSubnets: @unchecked Sendable {
     private let read6: () -> [Subnet6]
     private var cached: [Subnet] = []
     private var cached6: [Subnet6] = []
+    private var cachedAddresses: [[UInt8]] = []
     private var when = Date.distantPast
 
     public init(read: @escaping () -> [Subnet] = { Peers.hostSubnets() }, read6: @escaping () -> [Subnet6] = { Peers.hostSubnets6() }) {
@@ -174,6 +197,12 @@ public final class CachedSubnets: @unchecked Sendable {
 
     public var subnets: [Subnet] { snapshot().0 }
     public var subnets6: [Subnet6] { snapshot().1 }
+    public var addresses: [[UInt8]] {
+        _ = snapshot()
+        lock.lock()
+        defer { lock.unlock() }
+        return cachedAddresses
+    }
 
     private func snapshot() -> ([Subnet], [Subnet6]) {
         lock.lock()
@@ -181,6 +210,7 @@ public final class CachedSubnets: @unchecked Sendable {
         if Date().timeIntervalSince(when) > 5 {
             cached = read()
             cached6 = read6()
+            cachedAddresses = Peers.hostInterfaceAddresses()
             when = Date()
         }
         return (cached, cached6)
