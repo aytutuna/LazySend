@@ -40,7 +40,6 @@ class FrameCostTest {
     @Test
     fun aLiveFrameCost() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val live = LiveScanner(Scanners.create(instrumentation.targetContext))
         val assets = instrumentation.context.assets
         val entries = Json.parseToJsonElement(assets.open("corners.json").use { it.readBytes().decodeToString() }).jsonArray
         val photos = entries.take(6).map { entry ->
@@ -56,7 +55,11 @@ class FrameCostTest {
             scaled.copyPixelsToBuffer(pixels)
             RgbaImage(scaled.width, scaled.height, pixels.array())
         }
-        cost(LiveScanner(Scanners.create(instrumentation.targetContext)), small, "frames of ${small[0].width}x${small[0].height}")
-        cost(live, photos, "whole photos of ${photos[0].width}x${photos[0].height}")
+        for (pass in 1..3) {
+            cost(LiveScanner(Scanners.create(instrumentation.targetContext)), small, "pass $pass, frames of ${small[0].width}x${small[0].height}")
+        }
+        for (pass in 1..3) {
+            cost(LiveScanner(Scanners.create(instrumentation.targetContext)), photos, "pass $pass, whole photos of ${photos[0].width}x${photos[0].height}")
+        }
     }
 }

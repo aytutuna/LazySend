@@ -3,6 +3,8 @@ package com.lazysend.lazysend.scan
 import android.content.Context
 import android.util.Log
 import java.io.IOException
+import uniffi.lazy_scan_ffi.ModelSource
+import uniffi.lazy_scan_ffi.ScanException
 import uniffi.lazy_scan_ffi.Scanner
 
 object Scanners {
@@ -14,17 +16,25 @@ object Scanners {
     private const val THREADS = 2
 
     /**
-     * A scanner with DocAligner's corner model from the app's assets (the build puts it there); the model is read into the
-     * runtime when the first photo or frame needs it. Without the file the scanner has no model, and pages are cut by hand.
+     * A scanner with DocAligner's corner model from the app's assets (the build puts it there). The file is read, and the model
+     * set up, when the first photo or frame needs it, not here, where the screen is being made. Without the file the scanner has
+     * no model, and pages are cut by hand.
      */
     fun create(context: Context): Scanner {
         val assets = context.applicationContext.assets
-        val onnx = try {
-            assets.open(ASSET).use { it.readBytes() }
+        try {
+            assets.open(ASSET).close()
         } catch (e: IOException) {
             Log.e(TAG, "Corner model is not in the app", e)
             return Scanner()
         }
-        return Scanner.withModel(onnx, ORT_LIBRARY, THREADS.toUInt()).also { Log.i("LazySend", "scanner open") }
+        val source = object : ModelSource {
+            override fun model(): ByteArray = try {
+                assets.open(ASSET).use { it.readBytes() }
+            } catch (e: IOException) {
+                throw ScanException.Model(e.message ?: "the model could not be read")
+            }
+        }
+        return Scanner.withModel(source, ORT_LIBRARY, THREADS.toUInt()).also { Log.i("LazySend", "scanner open") }
     }
 }
