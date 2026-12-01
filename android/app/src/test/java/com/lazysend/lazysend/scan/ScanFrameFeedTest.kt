@@ -136,8 +136,8 @@ class ScanFrameFeedTest {
         assertEquals(90, sent.rotation)
         assertEquals(1234.0, sent.ms, 0.0)
         assertEquals(1234.0, got!!.timestampMs, 0.0)
-        assertEquals(CaptureState.NO_PAGE, got!!.state)
-        assertNull(got!!.outline)
+        assertEquals(CaptureState.NO_PAGE, got.state)
+        assertNull(got.outline)
     }
 
     @Test
