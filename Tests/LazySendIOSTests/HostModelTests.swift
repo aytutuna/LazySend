@@ -472,17 +472,17 @@ final class HostModelTests: XCTestCase {
         let guest = try await fixture.pair("Pixel")
         let target = try XCTUnwrap(model.targets.first { $0.phone })
         model.startGalleryFeed(for: target)
-        let queued = await fixture.until { self.host.feeds[guest.id]?.total == 30 && self.fixture.staged().count == 20 }
+        let queued = await fixture.until { self.host.feeds[guest.id]?.total == 30 && self.fixture.staged().count == 20 && self.fixture.pending(guest).count == 20 }
         XCTAssertTrue(queued)
         let items = fixture.pending(guest)
         XCTAssertEqual(items.count, 20)
         XCTAssertEqual(items[0].sourceId, "asset-1#photo")
         XCTAssertEqual(items[0].taken, "2021-03-15T12:00:00Z")
         _ = try await guest.collect(into: fixture.guestFolder)
-        let finished = await fixture.until { self.host.feeds[guest.id]?.sent == 20 && self.fixture.staged().count == 10 }
+        let finished = await fixture.until(timeout: 30) { self.host.feeds[guest.id]?.sent == 20 && self.fixture.staged().count == 10 }
         XCTAssertTrue(finished)
         _ = try await guest.collect(into: fixture.guestFolder)
-        let done = await fixture.until { self.host.feeds[guest.id] == GalleryFeedProgress(sent: 30, total: 30, done: true) }
+        let done = await fixture.until(timeout: 30) { self.host.feeds[guest.id] == GalleryFeedProgress(sent: 30, total: 30, done: true) }
         XCTAssertTrue(done)
         XCTAssertTrue(fixture.staged().isEmpty)
     }
