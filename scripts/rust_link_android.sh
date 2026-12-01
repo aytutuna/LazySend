@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds the Rust link core from a LazyKit checkout for Android (arm64-v8a and x86_64) and generates its Kotlin bindings into
-# .scratch/rust-link-android, where the Gradle build reads them. Needs cargo-ndk and the NDK (ANDROID_NDK_HOME, or under ANDROID_HOME).
+# Builds the Rust link core and the scanner from a LazyKit checkout for Android (arm64-v8a and x86_64) and generates their Kotlin
+# bindings into .scratch/rust-link-android, where the Gradle build reads them, with the scanner's shared test data. Needs cargo-ndk and the NDK (ANDROID_NDK_HOME, or under ANDROID_HOME).
 #   rust_link_android.sh build <path to the LazyKit checkout>
 #   rust_link_android.sh test <path to the LazyKit checkout>    build, then run the instrumented tests on the connected device
 set -euo pipefail
@@ -18,8 +18,12 @@ if [ "$mode" != "test" ] || [ ! -d "$out/jniLibs" ] || [ "$(cat "$out/built-from
   rm -rf "$out"
   mkdir -p "$out"
   cd "$kit/rust"
-  cargo ndk -t arm64-v8a -t x86_64 -P 26 -o "$out/jniLibs" build --locked --release -p lazy-link-ffi
-  cargo run --locked -q -p uniffi-bindgen -- generate --library "$out/jniLibs/arm64-v8a/liblazy_link_ffi.so" --language kotlin --out-dir "$out/kotlin" --no-format
+  cargo ndk -t arm64-v8a -t x86_64 -P 26 -o "$out/jniLibs" build --locked --release -p lazy-link-ffi -p lazy-scan-ffi
+  for lib in lazy_link_ffi lazy_scan_ffi; do
+    cargo run --locked -q -p uniffi-bindgen -- generate --library "$out/jniLibs/arm64-v8a/lib$lib.so" --language kotlin --out-dir "$out/kotlin" --no-format
+  done
+  mkdir -p "$out/test-assets"
+  cp -r "$kit/testdata/scan" "$out/test-assets/scan"
   mkdir -p "$out/assets/licenses"
   cp "$kit/THIRD-PARTY-NOTICES.txt" "$out/assets/licenses/RUST-THIRD-PARTY-NOTICES.txt"
   echo "$state" > "$out/built-from"
