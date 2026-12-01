@@ -322,7 +322,8 @@ final class FileScopes: @unchecked Sendable {
         defer { lock.unlock() }
         var lost: [String] = []
         var changed = false
-        for item in items where held[item.id] == nil {
+        // Only a file has anything to open again; a text or a link waits in the core's own state.
+        for item in items where held[item.id] == nil && item.kind == "file" {
             if let path = item.path, FileManager.default.isReadableFile(atPath: path) { continue }
             let text = bookmarks[item.id] ?? item.path.flatMap { bookmarks["path:" + $0] }
             guard let text = text, let data = Data(base64Encoded: text) else {

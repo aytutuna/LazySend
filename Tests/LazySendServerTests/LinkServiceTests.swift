@@ -171,6 +171,19 @@ final class LinkServiceTests: XCTestCase {
         XCTAssertEqual(harness.service.receivedItems.map(\.text), ["hello host"])
     }
 
+    func testQueuedTextsAndLinksSurviveARestart() async throws {
+        let pc = try await pair()
+        try harness.service.outbox.queueText(guestId, "waiting text")
+        try harness.service.outbox.queueLink(guestId, "https://alazy.app/send/")
+        try await harness.restart()
+        XCTAssertEqual(harness.service.outbox.pending(guestId).map(\.kind), ["text", "link"])
+        let collector = try PcCollector(pc: pc, store: store, root: folder.appendingPathComponent("in"), indexDirectory: folder.appendingPathComponent("index"),
+                                        platform: LinkPlatform())
+        let sink = Sink()
+        while try await collector.collect(wait: 0, sink: sink) {}
+        XCTAssertEqual(sink.texts, ["waiting text", "https://alazy.app/send/"])
+    }
+
 #if os(macOS)
     func testAQueuedFileThatMovedWhileTheAppWasClosedIsTakenBackOut() async throws {
         _ = try await pair()
