@@ -256,9 +256,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func outboxCollector(for id: String) -> (PcCollector, ReceiveHandler)? {
-        if let existing = collectors[id], existing.0.isCurrent { return existing }
-        guard let pc = store.get(id) else { return nil }
+    private func receiveHandler(for pc: PairedPc) -> ReceiveHandler {
         let name = pc.name
         // One folder per computer, by its id, so two computers with the same name never share one.
         let hostStaging = staging.appendingPathComponent(pc.id, isDirectory: true)
@@ -268,9 +266,16 @@ final class AppModel: ObservableObject {
         excluded.isExcludedFromBackup = true
         var root = staging
         try? root.setResourceValues(excluded)
-        let handler = ReceiveHandler(pcId: pc.id, pcName: pc.name, timeline: timeline, folder: env.documents, staging: hostStaging, notifier: env.notifier,
-                                     defaults: env.defaults, saved: saved, onClip: { [weak self] content in self?.clipped(content, from: name) })
-        guard let made = try? PcCollector(pc: pc, store: store, root: hostStaging, indexDirectory: gallery.directory, platform: LinkPlatform()) else { return nil }
+        return ReceiveHandler(pcId: pc.id, pcName: pc.name, timeline: timeline, folder: env.documents, staging: hostStaging, notifier: env.notifier,
+                              defaults: env.defaults, saved: saved, onClip: { [weak self] content in self?.clipped(content, from: name) })
+    }
+
+    private func outboxCollector(for id: String) -> (PcCollector, ReceiveHandler)? {
+        if let existing = collectors[id], existing.0.isCurrent { return existing }
+        guard let pc = store.get(id) else { return nil }
+        let handler = receiveHandler(for: pc)
+        guard let made = try? PcCollector(pc: pc, store: store, root: staging.appendingPathComponent(pc.id, isDirectory: true), indexDirectory: gallery.directory,
+                                          platform: LinkPlatform()) else { return nil }
         collectors[id] = (made, handler)
         return (made, handler)
     }
@@ -297,8 +302,8 @@ final class AppModel: ObservableObject {
     /// The computer no longer knows this phone, so the pairing is dropped here too.
     private func lostPc(_ id: String) {
         guard let pc = store.get(id) else { return }
-        store.remove(id)
         forgetGallery(of: pc)
+        store.remove(id)
         collectors[id] = nil
         links[id] = nil
         timeline.add(TimelineEntry(id: "notice-" + UUID().uuidString, direction: .received, kind: .text, pcName: pc.name,
@@ -321,8 +326,8 @@ final class AppModel: ObservableObject {
         watchers[pc.id]?.cancel()
         watchers[pc.id] = nil
         await link.forget(pc)
-        store.remove(pc.id)
         forgetGallery(of: pc)
+        store.remove(pc.id)
         collectors[pc.id] = nil
         links[pc.id] = nil
         refreshPcs()
@@ -330,7 +335,11 @@ final class AppModel: ObservableObject {
 
     private func forgetGallery(of pc: PairedPc) {
         gallery.clear(pc.id)
-        collectors[pc.id]?.1.discardParts()
+        // What the computer's files already acknowledged but not yet in place are placed first; what it had begun is of no use, and its folder goes.
+        let handler = collectors[pc.id]?.1 ?? receiveHandler(for: pc)
+        handler.placeLeftovers()
+        handler.discardParts()
+        try? FileManager.default.removeItem(at: staging.appendingPathComponent(pc.id, isDirectory: true))
     }
 
     func setSavesToPhotos(_ on: Bool) {

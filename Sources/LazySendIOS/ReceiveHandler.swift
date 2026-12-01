@@ -49,11 +49,6 @@ final class ReceiveHandler: SendCollectSink, @unchecked Sendable {
         "in-gallery-" + pcId
     }
 
-    // The core's folder for this computer under staging.
-    private var computerStaging: URL {
-        staging.appendingPathComponent(FileNames.clean(pcName, fallback: "Computer"), isDirectory: true)
-    }
-
     func item(item: SendCollectedItem) {
         switch item.kind {
         case "text", "link": receiveNote(item)
@@ -177,12 +172,13 @@ final class ReceiveHandler: SendCollectSink, @unchecked Sendable {
         }
     }
 
-    // Files the core finished that could not be moved yet, and the part files it left: named by an item's id, which keeps them apart.
+    // Files the core finished that could not be moved yet, and the part files it left: named by an item's id, which keeps them apart. All of this
+    // computer's staging folder is walked, so a rename of the computer (the core files under its name) strands nothing.
     private func leftovers() -> (done: [URL], parts: [URL]) {
         let fm = FileManager.default
         var done: [URL] = []
         var parts: [URL] = []
-        guard let walker = fm.enumerator(at: computerStaging, includingPropertiesForKeys: [.isRegularFileKey]) else { return ([], []) }
+        guard let walker = fm.enumerator(at: staging, includingPropertiesForKeys: [.isRegularFileKey]) else { return ([], []) }
         for case let url as URL in walker where (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
             if url.pathExtension == "part", isValidId(url.deletingPathExtension().lastPathComponent) {
                 parts.append(url)

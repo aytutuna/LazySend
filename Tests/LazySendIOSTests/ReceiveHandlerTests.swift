@@ -132,6 +132,15 @@ final class ReceiveHandlerTests: XCTestCase {
         XCTAssertEqual(rig.timeline.get("in-item-0009")?.detail, "nope")
     }
 
+    func testAFileStrandedUnderAnOldNameOfTheComputerIsStillPlaced() throws {
+        let rig = rig()
+        let folder = rig.staging.appendingPathComponent("Old Name", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("kept".utf8).write(to: folder.appendingPathComponent("stranded.txt"))
+        rig.handler.removeStaleParts()
+        XCTAssertEqual(try Data(contentsOf: rig.folder.appendingPathComponent("stranded.txt")), Data("kept".utf8))
+    }
+
     func testOldPartsGoAndFreshOnesStay() throws {
         let rig = rig()
         let old = try stage(rig, "0123456789abcdef.part", "x")

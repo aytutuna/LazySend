@@ -14,6 +14,18 @@ final class AppModelTests: XCTestCase {
         return (model, pc)
     }
 
+    func testRemovingAComputerPlacesWhatItAcknowledgedAndDropsItsStagingFolder() async throws {
+        let (model, pc) = try pairedModel()
+        let host = model.env.support.appendingPathComponent("Incoming/\(pc.id)/Office PC", isDirectory: true)
+        try FileManager.default.createDirectory(at: host, withIntermediateDirectories: true)
+        try Data("whole".utf8).write(to: host.appendingPathComponent("whole.txt"))
+        try Data("half".utf8).write(to: host.appendingPathComponent("0123456789abcdef.part"))
+        await model.remove(pc)
+        XCTAssertEqual(try Data(contentsOf: model.env.documents.appendingPathComponent("whole.txt")), Data("whole".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: model.env.support.appendingPathComponent("Incoming/\(pc.id)").path))
+        XCTAssertTrue(model.pcs.isEmpty)
+    }
+
     func testNothingPairedShowsTheEmptyState() {
         let model = AppModel(env: .temporary())
         XCTAssertTrue(model.pcs.isEmpty)
