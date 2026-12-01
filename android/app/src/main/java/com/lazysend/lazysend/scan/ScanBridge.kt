@@ -45,21 +45,31 @@ fun ScannerInterface.find(photo: RgbaImage): PageFound = try {
     PageFound(PageFinder.startCorners(photo.width, photo.height), false)
 }
 
-/** The page of `photo` (upright) cut along `corners` and cleaned up with `filter`, as a JPEG. Null when the corners outline no page or it cannot be encoded. */
-fun ScannerInterface.page(photo: RgbaImage, corners: Quad, filter: CaptureFilter, id: UUID = UUID.randomUUID()): ScanPage? {
-    val cut = makePage(photo.toScan(), corners.toScan(), filter.toScan(), region()) ?: return null
-    val image = cut.image.toRgba()
-    val jpeg = JpegEncoder.encode(image, cut.gray) ?: return null
-    return ScanPage(id, corners, filter, jpeg, image.width, image.height, cut.dpi.toInt(), cut.gray)
+/**
+ * The page of `photo` (upright) cut along `corners` and cleaned up with `filter`, as a JPEG. Null when the corners outline no page,
+ * when it cannot be encoded or when the scanner fails (an error or a panic in the Rust core), so the caller says the page was not cut.
+ */
+fun ScannerInterface.page(photo: RgbaImage, corners: Quad, filter: CaptureFilter, id: UUID = UUID.randomUUID()): ScanPage? = try {
+    makePage(photo.toScan(), corners.toScan(), filter.toScan(), region())?.let { cut ->
+        val image = cut.image.toRgba()
+        JpegEncoder.encode(image, cut.gray)?.let { ScanPage(id, corners, filter, it, image.width, image.height, cut.dpi.toInt(), cut.gray) }
+    }
+} catch (e: Exception) {
+    Log.e("Scanner", "A page was not cut", e)
+    null
 }
 
-/** The whole photo as the page, as with Use whole photo in the corner editor: only the filter is applied. */
-fun ScannerInterface.wholePage(photo: RgbaImage, filter: CaptureFilter, id: UUID = UUID.randomUUID()): ScanPage? {
-    val cut = makeWholePage(photo.toScan(), filter.toScan(), region()) ?: return null
-    val image = cut.image.toRgba()
-    val jpeg = JpegEncoder.encode(image, cut.gray) ?: return null
-    return ScanPage(id, PageFinder.wholePhoto(photo.width, photo.height), filter, jpeg, image.width, image.height,
-        cut.dpi.toInt(), cut.gray)
+/** The whole photo as the page, as with Use whole photo in the corner editor: only the filter is applied. Null as for [page]. */
+fun ScannerInterface.wholePage(photo: RgbaImage, filter: CaptureFilter, id: UUID = UUID.randomUUID()): ScanPage? = try {
+    makeWholePage(photo.toScan(), filter.toScan(), region())?.let { cut ->
+        val image = cut.image.toRgba()
+        JpegEncoder.encode(image, cut.gray)?.let {
+            ScanPage(id, PageFinder.wholePhoto(photo.width, photo.height), filter, it, image.width, image.height, cut.dpi.toInt(), cut.gray)
+        }
+    }
+} catch (e: Exception) {
+    Log.e("Scanner", "A page was not made", e)
+    null
 }
 
 private fun region(): String? = Locale.getDefault().country.takeIf { it.isNotEmpty() }

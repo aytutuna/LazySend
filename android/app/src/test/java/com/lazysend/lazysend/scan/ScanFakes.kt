@@ -16,6 +16,8 @@ internal class FakeScanner(var found: Quad? = null) : ScannerInterface {
         return FoundPage(corners.toScan(), found != null)
     }
 
+    override fun ready() {}
+
     override fun makePage(photo: ScanImage, corners: ScanQuad, filter: ScanFilter, region: String?): CutPage? {
         val quad = corners.toQuad()
         val width = (quad.corners.maxOf { it.x } - quad.corners.minOf { it.x }).toInt()

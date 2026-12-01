@@ -22,8 +22,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import uniffi.lazy_scan_ffi.CaptureState
+import uniffi.lazy_scan_ffi.CutPage
+import uniffi.lazy_scan_ffi.ScanFilter
+import uniffi.lazy_scan_ffi.ScanImage
+import uniffi.lazy_scan_ffi.ScanQuad
 import uniffi.lazy_scan_ffi.ScannerInterface
+import uniffi.lazy_scan_ffi.CaptureState
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -288,6 +292,27 @@ class ScanModelTest {
         assertEquals(1, scan.pages.value.size)
         assertEquals(120, scan.pages.value[0].width)
         assertEquals(160, scan.pages.value[0].height)
+    }
+
+    @Test
+    fun aScannerThatFailsMakesNoPageAndTheModelSaysSo() = runTest {
+        val failing = object : ScannerInterface by FakeScanner() {
+            override fun makePage(photo: ScanImage, corners: ScanQuad, filter: ScanFilter, region: String?): CutPage? =
+                throw IllegalStateException("panic in native code")
+
+            override fun makeWholePage(photo: ScanImage, filter: ScanFilter, region: String?): CutPage? =
+                throw IllegalStateException("panic in native code")
+        }
+        val scan = model(scanner = failing)
+        val corners = Quad(Pt(10.0, 10.0), Pt(100.0, 14.0), Pt(96.0, 150.0), Pt(12.0, 140.0))
+        scan.answer(CornerRequest(photo(), byteArrayOf(1), corners, CaptureFilter.Original, null), CornerAnswer.Use(corners))
+        advanceUntilIdle()
+        assertEquals(ScanProblem.Res(R.string.scan_page_not_cut), scan.problem.value)
+        assertFalse(scan.working.value)
+        scan.answer(CornerRequest(photo(), byteArrayOf(1), corners, CaptureFilter.Original, null), CornerAnswer.Whole)
+        advanceUntilIdle()
+        assertTrue(scan.pages.value.isEmpty())
+        assertFalse(scan.working.value)
     }
 
     @Test
