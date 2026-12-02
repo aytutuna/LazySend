@@ -67,7 +67,8 @@ mac() {
     echo "get-task-allow is set"
     exit 1
   fi
-  codesign -dv "$app" 2>&1 | grep -q runtime
+  codesign -dv "$app" > .scratch/codesign.txt 2>&1
+  grep -q runtime .scratch/codesign.txt
   /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app/Contents/Info.plist" | grep -qx com.lazysend.lazysend
   /usr/libexec/PlistBuddy -c "Print :CFBundleName" "$app/Contents/Info.plist" | grep -qx "Lazy Send"
 }
@@ -97,7 +98,8 @@ ios() {
   # The upload deletes ONNX Runtime's framework copy from the archive, which is only safe when the executable does not
   # load it; and the model must be in the app once, not twice.
   local app="$build/Build/Products/Debug-iphonesimulator/LazySend.app"
-  if otool -L "$app/LazySend" | grep -q onnxruntime; then
+  otool -L "$app/LazySend" > .scratch/otool.txt
+  if grep -q onnxruntime .scratch/otool.txt; then
     echo "The executable loads onnxruntime.framework"
     exit 1
   fi
@@ -129,7 +131,8 @@ testflight() {
   local app="$work/LazySend.xcarchive/Products/Applications/LazySend.app"
   rm -rf "$app/Frameworks/onnxruntime.framework"
   rmdir "$app/Frameworks" 2>/dev/null || true
-  if otool -L "$app/LazySend" | grep -q onnxruntime; then
+  otool -L "$app/LazySend" > .scratch/otool.txt
+  if grep -q onnxruntime .scratch/otool.txt; then
     echo "The executable loads onnxruntime.framework"
     exit 1
   fi
