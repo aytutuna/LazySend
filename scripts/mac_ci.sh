@@ -8,6 +8,7 @@ cd "$(dirname "$0")/.."
 root=$PWD
 mkdir -p .scratch
 job=${1:?usage: mac_ci.sh <job>}
+. "$SHAREDKIT/mac/xcode.sh" 27.2
 
 kit_build() {
   local sha
@@ -16,6 +17,7 @@ kit_build() {
   git -C kit fetch -q origin "$sha"
   git -C kit checkout -q -f --detach "$sha"
   git -C kit clean -fdq
+  [ -z "${MAC_BUILD_NUMBER:-}" ] || git -C kit clean -ffdqx
   bash scripts/link_testdata.sh kit kit
   bash scripts/rust_link_apple.sh kit
 }
@@ -75,7 +77,8 @@ mac() {
 
 ios() {
   udid=$(bash "$SHAREDKIT/mac/sim.sh" "Lazy Send CI" "iPhone 17 Pro Max" 26.5)
-  trap 'xcrun simctl shutdown "${udid:-}" || true' EXIT
+  trap 'xcrun simctl shutdown "$udid" || true' EXIT
+  xcrun simctl bootstatus "$udid" -b
   kit_build
   bash scripts/fetch_docaligner.sh
   TEST_RUNNER_LAZYSEND_REQUIRE_CORNER_MODEL=1 xcodebuild test \
@@ -124,7 +127,7 @@ testflight() {
   # The archive is left unsigned and signed on export instead: an automatically signed archive wants a development
   # profile, which needs a registered device.
   bash "$SHAREDKIT/release/asc_archive.sh" --platform ios --project ios/LazySendiOS.xcodeproj --scheme LazySendiOS \
-    --archive "$work/LazySend.xcarchive" --build-number "$MAC_BUILD_NUMBER" --team "$APPLE_TEAM_ID"
+    --archive "$work/LazySend.xcarchive" --build-number "$MAC_BUILD_NUMBER" --team "$APPLE_TEAM_ID" --derived-data "$work/dd"
   # ONNX Runtime's package wraps a static library as a framework. It is already linked into the app, but Xcode still
   # copies the wrapper into Frameworks/, and App Store Connect rejects it as unsigned code.
   local app="$work/LazySend.xcarchive/Products/Applications/LazySend.app"
@@ -143,7 +146,7 @@ testflight() {
   done
   codesign --force --sign - --entitlements "$work/LazySendShare.entitlements" "$app/PlugIns/LazySendShare.appex"
   codesign --force --sign - --entitlements "$work/LazySend.entitlements" "$app"
-  bash "$SHAREDKIT/release/asc_upload.sh" --archive "$work/LazySend.xcarchive" --team "$APPLE_TEAM_ID" --export-dir "$work/export"
+  bash "$SHAREDKIT/mac/upload.sh" --archive "$work/LazySend.xcarchive" --team "$APPLE_TEAM_ID" --export-dir "$work/export"
   echo "UPLOADED TestFlight build $MAC_BUILD_NUMBER"
 }
 
@@ -156,8 +159,8 @@ macappstore() {
   # Signed ad hoc, which keeps the sandbox entitlements in the binary, and for real on export, which also makes the
   # signed installer package.
   bash "$SHAREDKIT/release/asc_archive.sh" --platform macos --project mac/LazySendMacApp.xcodeproj --scheme LazySendMacApp \
-    --archive "$work/LazySend.xcarchive" --build-number "$MAC_BUILD_NUMBER" --team "$APPLE_TEAM_ID"
-  bash "$SHAREDKIT/release/asc_upload.sh" --archive "$work/LazySend.xcarchive" --team "$APPLE_TEAM_ID" --export-dir "$work/export"
+    --archive "$work/LazySend.xcarchive" --build-number "$MAC_BUILD_NUMBER" --team "$APPLE_TEAM_ID" --derived-data "$work/dd"
+  bash "$SHAREDKIT/mac/upload.sh" --archive "$work/LazySend.xcarchive" --team "$APPLE_TEAM_ID" --export-dir "$work/export"
   echo "UPLOADED Mac App Store build $MAC_BUILD_NUMBER"
 }
 
