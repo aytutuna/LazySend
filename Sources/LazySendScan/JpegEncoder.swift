@@ -21,7 +21,10 @@ public enum JpegEncoder {
         var luma = [UInt8](repeating: 0, count: count)
         for p in 0..<count {
             let i = p * 4
-            luma[p] = UInt8((299 * Int(image.pixels[i]) + 587 * Int(image.pixels[i + 1]) + 114 * Int(image.pixels[i + 2]) + 500) / 1000)
+            let r = 299 * Int(image.pixels[i])
+            let g = 587 * Int(image.pixels[i + 1])
+            let b = 114 * Int(image.pixels[i + 2])
+            luma[p] = UInt8((r + g + b + 500) / 1000)
         }
         guard let provider = CGDataProvider(data: Data(luma) as CFData) else { return nil }
         return CGImage(width: image.width, height: image.height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: image.width,
