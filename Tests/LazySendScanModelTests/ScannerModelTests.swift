@@ -30,6 +30,7 @@ final class ScannerModelTests: XCTestCase {
         #endif
         let made = Scanners.make(library: library)
         try made.ready()
+        print("ENGINE \(try made.engine())")
         return made
     }
 
