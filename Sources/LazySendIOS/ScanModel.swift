@@ -41,7 +41,9 @@ final class ScanModel: ObservableObject {
     @Published private(set) var lastName: String?
 
     private weak var camera: CameraModel?
-    private let tracker = LiveQuadTracker()
+    private let tracker: LiveScannerProtocol
+    /// The Rust scanner: finds the page in a shot and cuts it out. A failure in it is a page that was not cut, never a crash.
+    private let scanner: ScannerProtocol
     private var feed: ScanFrameFeed?
     /// The video output is in the session (scan mode in front of a running camera), and frames are handed to the tracker.
     private var attached = false
@@ -49,7 +51,6 @@ final class ScanModel: ObservableObject {
     /// Auto waits this long after the camera starts, so opening the app over a page does not take it at once.
     private var graceEnds = Date.distantPast
     private var thumbnails: [UUID: UIImage] = [:]
-    private let finder: CornerModel? = FastViTCornerModel.isAvailable ? FastViTCornerModel.shared : nil
     private let store: ScanPageStore?
     /// The store is only touched on this queue, in the order the work was asked for, so a delete after a save wins.
     private let queue = DispatchQueue(label: "LazySend.scanPages", qos: .utility)
@@ -65,10 +66,10 @@ final class ScanModel: ObservableObject {
     /// device for the scan to go to, which a page is not taken without.
     var filter = CaptureFilter.enhanced
     var hasTarget = false {
-        didSet { if hasTarget && !oldValue { tracker.reset() } }
+        didSet { if hasTarget && !oldValue { try? tracker.reset() } }
     }
     var auto = true {
-        didSet { if auto && !oldValue { tracker.rearm() } }
+        didSet { if auto && !oldValue { try? tracker.rearm() } }
     }
 
     /// Scan mode is in front of a running camera on the camera tab with the app active (`active`, which is also when the camera
@@ -97,7 +98,19 @@ final class ScanModel: ObservableObject {
         return canShoot && !inGrace ? .take : .forget
     }
 
-    init(store: ScanPageStore? = nil) {
+    /// Auto waits this long after the camera starts (`graceEnds`).
+    private static let autoGraceMs = 1500.0
+
+    /// `scanner` and `live` are the Rust core's, with the corner model when the build has it; tests give both fakes, or neither.
+    init(store: ScanPageStore? = nil, scanner: ScannerProtocol? = nil, live: LiveScannerProtocol? = nil) {
+        if let scanner, let live {
+            self.scanner = scanner
+            self.tracker = live
+        } else {
+            let real = Scanners.make()
+            self.scanner = real
+            self.tracker = LiveScanner(scanner: real)
+        }
         self.store = store
         guard let store else { return }
         loading = true
@@ -162,16 +175,16 @@ final class ScanModel: ObservableObject {
             if ScanDemo.isOn {
                 // The Simulator has no camera: the frames are the demo's.
             } else if on {
-                let feed = ScanFrameFeed(model: finder)
+                let feed = ScanFrameFeed(live: tracker)
                 self.feed = feed
-                graceEnds = Date().addingTimeInterval(CaptureStability.autoGraceMs / 1000)
+                graceEnds = Date().addingTimeInterval(ScanModel.autoGraceMs / 1000)
                 camera.setFrames(feed)
             } else {
                 feed?.stop()
                 feed = nil
                 camera.setFrames(nil)
                 camera.setTorch(false)
-                tracker.pause()
+                try? tracker.pause()
                 flowing = false
                 live = nil
                 return
@@ -183,14 +196,12 @@ final class ScanModel: ObservableObject {
         if ScanDemo.isOn {
             live = flow ? ScanDemo.update : nil
         } else if flow {
-            let tracker = tracker
-            feed?.start { [weak self] frame in
-                guard let update = tracker.process(frame) else { return }
+            feed?.start { [weak self] update in
                 Task { @MainActor in self?.apply(update) }
             }
         } else {
             feed?.stop()
-            tracker.pause()
+            try? tracker.pause()
             live = nil
         }
     }
@@ -200,7 +211,7 @@ final class ScanModel: ObservableObject {
         live = update
         switch ScanModel.autoShot(update, auto: auto, canShoot: canShoot, inGrace: Date() < graceEnds) {
         case .take: shoot()
-        case .forget: tracker.reset()
+        case .forget: try? tracker.reset()
         case .none: break
         }
     }
@@ -218,10 +229,10 @@ final class ScanModel: ObservableObject {
         guard canShoot, let camera else { return }
         working = true
         problem = nil
-        tracker.markCaptured()
+        try? tracker.markCaptured()
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         let filter = filter
-        let searcher = ScanDemo.isOn ? ScanDemo.finder : finder
+        let searcher: ScannerProtocol = ScanDemo.isOn ? ScanDemo.scanner(over: scanner) : scanner
         Task {
             var data: Data?
             if ScanDemo.isOn {
@@ -232,10 +243,10 @@ final class ScanModel: ObservableObject {
             guard let data else {
                 working = false
                 problem = String(localized: "The photo could not be taken.")
-                tracker.reset()
+                try? tracker.reset()
                 return
             }
-            let outcome = await Task.detached(priority: .userInitiated) { ScanModel.read(data, filter: filter, finder: searcher) }.value
+            let outcome = await Task.detached(priority: .userInitiated) { ScanModel.read(data, filter: filter, scanner: searcher) }.value
             working = false
             switch outcome {
             case .page(let page):
@@ -244,7 +255,7 @@ final class ScanModel: ObservableObject {
                 shotEditing = CornerRequest(photo: photo, source: data, corners: corners, filter: filter, replacing: nil)
             case .failed:
                 problem = String(localized: "The photo could not be read.")
-                tracker.reset()
+                try? tracker.reset()
             }
         }
     }
@@ -256,10 +267,10 @@ final class ScanModel: ObservableObject {
     }
 
     /// A shot read, its page looked for and, when it is found clearly, cut out; else the photo and the corners to start from.
-    private nonisolated static func read(_ data: Data, filter: CaptureFilter, finder: CornerModel?) -> Outcome {
+    private nonisolated static func read(_ data: Data, filter: CaptureFilter, scanner: ScannerProtocol) -> Outcome {
         guard let photo = PhotoReader.decode(data) else { return .failed }
-        let found = PageFinder.find(photo, model: finder)
-        if found.clear, let page = PagePipeline.page(photo: photo, corners: found.corners, filter: filter) {
+        let found = scanner.find(photo)
+        if found.clear, let page = scanner.page(photo: photo, corners: found.corners, filter: filter) {
             return .page(page)
         }
         return .corners(photo, found.corners)
@@ -277,7 +288,7 @@ final class ScanModel: ObservableObject {
         switch answer {
         case .cancel:
             // The page still in view may be taken again.
-            tracker.reset()
+            try? tracker.reset()
             return
         case .use(let placed):
             corners = placed
@@ -287,13 +298,14 @@ final class ScanModel: ObservableObject {
         let cut = corners
         let wholePhoto = whole
         working = true
+        let scanner = scanner
         Task {
             let page = await Task.detached(priority: .userInitiated) { () -> ScanPage? in
                 let id = request.replacing ?? UUID()
                 if wholePhoto {
-                    return PagePipeline.wholePage(photo: request.photo, filter: request.filter, id: id)
+                    return scanner.wholePage(photo: request.photo, filter: request.filter, id: id)
                 }
-                return PagePipeline.page(photo: request.photo, corners: cut, filter: request.filter, id: id)
+                return scanner.page(photo: request.photo, corners: cut, filter: request.filter, id: id)
             }.value
             working = false
             guard let page else {
@@ -406,7 +418,7 @@ final class ScanModel: ObservableObject {
     func sent(_ name: String, ids: [UUID]) {
         lastName = name
         drop(ids)
-        tracker.reset()
+        try? tracker.reset()
     }
 
     /// A small picture of the page, kept until the page changes.

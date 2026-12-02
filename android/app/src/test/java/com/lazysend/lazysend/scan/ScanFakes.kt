@@ -18,6 +18,8 @@ internal class FakeScanner(var found: Quad? = null) : ScannerInterface {
 
     override fun ready() {}
 
+    override fun engine(): String = "fake"
+
     override fun makePage(photo: ScanImage, corners: ScanQuad, filter: ScanFilter, region: String?): CutPage? {
         val quad = corners.toQuad()
         val width = (quad.corners.maxOf { it.x } - quad.corners.minOf { it.x }).toInt()
@@ -37,6 +39,8 @@ internal object QuietLive : LiveScannerInterface {
     override fun due(timestampMs: Double, warm: Boolean) = true
 
     override fun process(frame: ByteArray, width: UInt, height: UInt, rowStride: UInt, rotationDegrees: Int, timestampMs: Double): LiveUpdate? = null
+
+    override fun processBgra(frame: ByteArray, width: UInt, height: UInt, rowStride: UInt, rotationDegrees: Int, timestampMs: Double): LiveUpdate? = null
 
     override fun reset() {}
 

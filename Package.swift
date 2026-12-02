@@ -6,8 +6,9 @@ import PackageDescription
 // `#if os(iOS)`); ios/project.yml starts it from a thin app target. LazySendServer is the host side of
 // the link, which the Mac and the iPhone both run, and LazySendMac the Mac app's views and services (every file
 // is wrapped in `#if os(macOS)`); mac/project.yml starts it the same way. LazySendScan is the iPhone scan mode's page
-// pipeline (finding the page, perspective, filters, the PDF) in plain Foundation and CoreGraphics, so macOS CI can test it;
-// LazySendScanModel runs its corner model (DocAligner's FastViT-T8) on ONNX Runtime (MIT), kept in Vendor/onnxruntime.
+// store and PDF, and its calls into the Rust scanner (finding the page, perspective, filters, the live tracker), so macOS CI can
+// test it; LazySendScanModel holds its corner model (DocAligner's FastViT-T8) and gives the scanner its bytes; the Rust core runs
+// it on ONNX Runtime (MIT), the iPhone's copy kept in Vendor/onnxruntime.
 // The code stays in the Swift 5 language mode.
 let package = Package(
     name: "LazySend",
@@ -31,11 +32,20 @@ let package = Package(
             resources: [.copy("RUST-THIRD-PARTY-NOTICES.txt")],
             linkerSettings: [.linkedFramework("Security"), .linkedFramework("CoreFoundation"), .linkedLibrary("iconv")]
         ),
+        // The Rust scanner core, in the same static library as the link core (one library, since two Rust static libraries in one app
+        // collide on the standard library's symbols). The iPhone slices link the ONNX Runtime that
+        // Vendor/onnxruntime brings, so whatever links these bindings gets it; the Mac slice loads the library by path.
+        .target(
+            name: "LazyScanFfi",
+            dependencies: ["lazy_link_ffiFFI", .product(name: "onnxruntime", package: "onnxruntime", condition: .when(platforms: [.iOS]))],
+            path: ".scratch/rust-link-apple/SwiftScan",
+            linkerSettings: [.linkedLibrary("c++"), .linkedFramework("CoreML", .when(platforms: [.iOS]))]
+        ),
         .target(name: "LazySendKit", dependencies: ["LazyLinkFfi"], path: "Sources/LazySendKit"),
-        .target(name: "LazySendScan", path: "Sources/LazySendScan"),
+        .target(name: "LazySendScan", dependencies: ["LazyScanFfi"], path: "Sources/LazySendScan"),
         .target(
             name: "LazySendScanModel",
-            dependencies: ["LazySendScan", .product(name: "onnxruntime", package: "onnxruntime")],
+            dependencies: ["LazySendScan"],
             path: "Sources/LazySendScanModel",
             // The model (scripts/fetch_docaligner.sh); the folder holds only the licences until it is fetched.
             resources: [.copy("Models")]

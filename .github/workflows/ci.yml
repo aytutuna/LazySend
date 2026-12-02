@@ -163,13 +163,21 @@ jobs:
           for suite in GuestServiceTests LinkServiceTests StateMigrationTests; do
             grep -q "Test Suite '$suite' passed" "$RUNNER_TEMP/server.log"
           done
-      # The iPhone scan mode's page pipeline, and the corner model on the page photos in Tests/LazySendScanModelTests.
+      # The iPhone scan mode's calls into the Rust scanner against LazyKit's shared checksums, and the corner model on the page photos
+      # in Tests/LazySendScanModelTests. The Mac slice of the scanner loads ONNX Runtime by path, so the library is fetched with
+      # LazyKit's script, which checks it against its pinned digest.
+      - name: ONNX Runtime for the Mac tests
+        run: bash kit/rust/lazy-scan-model/scripts/fetch.sh "$PWD/.scratch/ort-mac"
       - name: Test LazySendScan
         run: swift test --filter LazySendScanTests
+        env:
+          LAZYKIT_ROOT: ${{ github.workspace }}/kit
+          LAZYSEND_REQUIRE_SCANNER_DATA: '1'
       - name: Test LazySendScanModel
         run: swift test --filter LazySendScanModelTests
         env:
           LAZYSEND_REQUIRE_CORNER_MODEL: '1'
+          LAZYSEND_ORT_LIBRARY: ${{ github.workspace }}/.scratch/ort-mac/libonnxruntime.dylib
       # The Mac app's model tests, and its two screens written as PNGs.
       - name: Test LazySendMac
         run: swift test --filter LazySendMacTests
@@ -300,13 +308,17 @@ jobs:
       - name: Fetch the corner model
         run: bash scripts/fetch_docaligner.sh
       # The iPhone hosts with the server, so its tests run here too
+      # LazySendScanModelTests runs the corner model through the linked ONNX Runtime (Core ML in front of the CPU).
       - name: Unit tests on the Simulator
+        env:
+          TEST_RUNNER_LAZYSEND_REQUIRE_CORNER_MODEL: '1'
         run: |
           set -o pipefail
           xcodebuild test \
             -scheme LazySend-Package \
             -only-testing:LazySendIOSTests \
             -only-testing:LazySendServerTests \
+            -only-testing:LazySendScanModelTests \
             -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
             -resultBundlePath "$RUNNER_TEMP/ios-tests.xcresult" \
             CODE_SIGNING_ALLOWED=NO

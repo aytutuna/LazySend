@@ -2,6 +2,7 @@
 import CoreGraphics
 import ImageIO
 import LazySendKit
+import LazyScanFfi
 import LazySendScan
 import XCTest
 @testable import LazySendIOS
@@ -13,7 +14,7 @@ final class ScanModelTests: XCTestCase {
     }
 
     private func page(_ shade: UInt8 = 120, id: UUID = UUID()) throws -> ScanPage {
-        try XCTUnwrap(PagePipeline.wholePage(photo: photo(shade), filter: .original, id: id))
+        try XCTUnwrap(LazyScanFfi.Scanner().wholePage(photo: photo(shade), filter: .original, id: id))
     }
 
     private var folders: [URL] = []
@@ -137,7 +138,7 @@ final class ScanModelTests: XCTestCase {
         let store = makeStore()
         let scan = ScanModel(store: store)
         let photo = photo(20)
-        let page = try XCTUnwrap(PagePipeline.wholePage(photo: photo, filter: .original))
+        let page = try XCTUnwrap(LazyScanFfi.Scanner().wholePage(photo: photo, filter: .original))
         scan.add(page, source: try XCTUnwrap(JpegEncoder.encode(photo, gray: false)))
         await scan.waitForDisk()
         let again = ScanModel(store: store)
@@ -170,7 +171,7 @@ final class ScanModelTests: XCTestCase {
         try Data().write(to: blocked)
         let scan = ScanModel(store: ScanPageStore(folder: blocked))
         let photo = photo(40)
-        let page = try XCTUnwrap(PagePipeline.wholePage(photo: photo, filter: .original))
+        let page = try XCTUnwrap(LazyScanFfi.Scanner().wholePage(photo: photo, filter: .original))
         scan.add(page, source: try XCTUnwrap(JpegEncoder.encode(photo, gray: false)))
         await scan.waitForDisk()
         await wait { scan.problem != nil }
@@ -288,7 +289,7 @@ final class ScanModelTests: XCTestCase {
 
     func testThePagesFilterIsKeptForALaterCut() throws {
         let scan = ScanModel()
-        let gray = try XCTUnwrap(PagePipeline.wholePage(photo: photo(), filter: .grayscale))
+        let gray = try XCTUnwrap(LazyScanFfi.Scanner().wholePage(photo: photo(), filter: .grayscale))
         scan.add(gray, source: Data())
         XCTAssertEqual(scan.pages[0].filter, .grayscale)
         XCTAssertTrue(scan.pages[0].gray)
@@ -309,7 +310,7 @@ final class ScanSendTests: XCTestCase {
 
     private func page(_ shade: UInt8) throws -> ScanPage {
         let photo = RgbaImage.filled(width: 60, height: 80, r: shade, g: shade, b: shade)
-        return try XCTUnwrap(PagePipeline.wholePage(photo: photo, filter: .original))
+        return try XCTUnwrap(LazyScanFfi.Scanner().wholePage(photo: photo, filter: .original))
     }
 
     func testOnePageGoesAsAnImageForTheClipboard() async throws {
