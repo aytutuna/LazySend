@@ -32,12 +32,12 @@ let package = Package(
             resources: [.copy("RUST-THIRD-PARTY-NOTICES.txt")],
             linkerSettings: [.linkedFramework("Security"), .linkedFramework("CoreFoundation"), .linkedLibrary("iconv")]
         ),
-        // The Rust scanner core, built with the link core by the same script. The iPhone slices link the ONNX Runtime that
+        // The Rust scanner core, in the same static library as the link core (one library, since two Rust static libraries in one app
+        // collide on the standard library's symbols). The iPhone slices link the ONNX Runtime that
         // Vendor/onnxruntime brings (LazySendScanModel below); the Mac slice loads the library by path.
-        .binaryTarget(name: "lazy_scan_ffiFFI", path: ".scratch/rust-link-apple/LazyScanFfi.xcframework"),
         .target(
             name: "LazyScanFfi",
-            dependencies: ["lazy_scan_ffiFFI"],
+            dependencies: ["lazy_link_ffiFFI"],
             path: ".scratch/rust-link-apple/SwiftScan",
             linkerSettings: [.linkedLibrary("c++"), .linkedFramework("CoreML", .when(platforms: [.iOS]))]
         ),
