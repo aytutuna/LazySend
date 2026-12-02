@@ -78,14 +78,13 @@ ios() {
   trap 'xcrun simctl shutdown "${udid:-}" || true' EXIT
   kit_build
   bash scripts/fetch_docaligner.sh
-  rm -rf "$root/.scratch/ios-tests.xcresult"
   TEST_RUNNER_LAZYSEND_REQUIRE_CORNER_MODEL=1 xcodebuild test \
     -scheme LazySend-Package \
     -only-testing:LazySendIOSTests \
     -only-testing:LazySendServerTests \
     -only-testing:LazySendScanModelTests \
     -destination "platform=iOS Simulator,id=$udid" \
-    -resultBundlePath "$root/.scratch/ios-tests.xcresult" \
+    -derivedDataPath "$root/.scratch/package-build" \
     CODE_SIGNING_ALLOWED=NO
   xcodegen_project ios/project.yml
   local build=$root/.scratch/app-build
@@ -164,6 +163,6 @@ macappstore() {
 
 case $job in
   macos|mac|ios|testflight|macappstore) "$job" ;;
-  test) macos; mac; ios ;;
+  test) ios; macos; mac ;;
   *) echo "unknown job: $job" >&2; exit 2 ;;
 esac
