@@ -132,12 +132,12 @@ jobs:
   macos:
     # The link layer in LazySendKit and LazySendServer over the Rust core builds and is tested on the Mac; their tests run a
     # host and guests on loopback.
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
-      - name: Select Xcode 26.6
-        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Select Xcode 27.2
+        run: sudo xcode-select -s /Applications/Xcode_27.2.app
       - name: Toolchain
         run: |
           xcodebuild -version
@@ -185,15 +185,15 @@ jobs:
 
   mac:
     # The sandboxed Mac App Store target (mac/project.yml), built on the image and Xcode macappstore.yml uploads with
-    # (macos-26, Xcode 26.6), so a compiler or SDK break shows here and not at upload. Signed ad hoc, which still puts the
+    # (xcode-27, Xcode 27.2), so a compiler or SDK break shows here and not at upload. Signed ad hoc, which still puts the
     # entitlements in the binary; the upload workflow signs it for real.
     needs: macos
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - name: Select Xcode 26.6
-        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Select Xcode 27.2
+        run: sudo xcode-select -s /Applications/Xcode_27.2.app
       - uses: ./.github/actions/rust-link-apple
       - name: Install XcodeGen
         env:
@@ -253,17 +253,17 @@ jobs:
 
   ios:
     needs: macos
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
-      - name: Select Xcode 26.6
-        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Select Xcode 27.2
+        run: sudo xcode-select -s /Applications/Xcode_27.2.app
       - uses: ./.github/actions/rust-link-apple
       - name: Pick the simulator
         id: simulator
         env:
-          IOS_RUNTIME: '26.5'
+          IOS_RUNTIME: '27.2'
           IOS_DEVICE: iPhone 17 Pro Max
         run: |
           set -euo pipefail

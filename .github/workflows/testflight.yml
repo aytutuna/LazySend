@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   upload:
-    runs-on: macos-26
+    runs-on: xcode-27
     environment: appstore
     timeout-minutes: 60
     env:
@@ -41,8 +41,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/require_green_main.sh "$GITHUB_SHA"
-      - name: Select Xcode 26.6
-        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Select Xcode 27.2
+        run: sudo xcode-select -s /Applications/Xcode_27.2.app
       - uses: ./.github/actions/rust-link-apple
       # The page corner model goes into the app, as in the ios job in ci.yml.
       - name: Fetch the corner model
