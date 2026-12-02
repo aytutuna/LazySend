@@ -80,6 +80,10 @@ enum ScanDemo {
         func ready() throws {
             try real.ready()
         }
+
+        func engine() throws -> String {
+            try real.engine()
+        }
     }
 
     private static func sample(_ px: Double, _ py: Double) -> (Int, Int, Int) {

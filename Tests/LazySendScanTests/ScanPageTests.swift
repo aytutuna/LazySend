@@ -67,6 +67,7 @@ final class ScanPageTests: XCTestCase {
             throw ScanError.Invalid(reason: "panic")
         }
         func ready() throws { throw ScanError.Model(reason: "panic") }
+        func engine() throws -> String { throw ScanError.Model(reason: "panic") }
     }
 
     func testAScannerThatFailsMakesNoPageAndFindsTheEditorsStart() {
