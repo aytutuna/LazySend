@@ -74,9 +74,8 @@ mac() {
 }
 
 ios() {
-  local udid
   udid=$(bash "$SHAREDKIT/mac/sim.sh" "Lazy Send CI" "iPhone 17 Pro Max" 26.5)
-  trap 'xcrun simctl shutdown "$udid" || true' EXIT
+  trap 'xcrun simctl shutdown "${udid:-}" || true' EXIT
   kit_build
   bash scripts/fetch_docaligner.sh
   TEST_RUNNER_LAZYSEND_REQUIRE_CORNER_MODEL=1 xcodebuild test \
