@@ -1,15 +1,16 @@
 #if os(iOS)
+import Accelerate
 import AVFoundation
 import LazySendScan
 import os
 
 private let feedLog = Logger(subsystem: "LazySend", category: "ScanFrameFeed")
 
-/// The camera's live frames for the page outline: each BGRA frame of the video output goes to the Rust scanner (made small,
-/// searched whole by the corner model and followed by the tracker) from a queue of its own, so a model run never holds up the
-/// frames behind it. Frames that come sooner than the tracker wants one after the last searched are passed over before their bytes
-/// are copied, and so are frames that come while one is still being worked on. The model sees the frame turned upright and the
-/// outline comes back in the frame as the sensor gives it, since it is drawn there.
+/// The camera's live frames for the page outline: each BGRA frame of the video output is made small here and goes to the Rust
+/// scanner (searched by the corner model and followed by the tracker) from a queue of its own, so a model run never holds up the
+/// frames behind it. Frames that come sooner than the tracker wants one after the last searched are passed over before any work,
+/// and so are frames that come while one is still being worked on. The model sees the frame turned upright and the outline comes
+/// back in the frame as the sensor gives it, since it is drawn there.
 final class ScanFrameFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private let work = DispatchQueue(label: "LazySend.scan.track", qos: .userInitiated)
@@ -57,7 +58,7 @@ final class ScanFrameFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let started = generation
         lock.unlock()
         let warm = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.fair.rawValue
-        guard wanted, (try? live.due(timestampMs: ms, warm: warm)) == true, let frame = ScanFrameFeed.copy(pixels) else { return }
+        guard wanted, (try? live.due(timestampMs: ms, warm: warm)) == true, let frame = ScanFrameFeed.small(pixels) else { return }
         lock.lock()
         working = true
         lock.unlock()
@@ -78,24 +79,38 @@ final class ScanFrameFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         }
     }
 
-    private struct Frame {
+    struct Frame {
         let bytes: Data
         let width: UInt32
         let height: UInt32
         let rowStride: UInt32
     }
 
-    /// The frame's bytes as they are, rows and all; nil when it is not a BGRA frame. The camera's buffer is not kept.
-    private static func copy(_ pixelBuffer: CVPixelBuffer) -> Frame? {
+    /// The long side the tracker looks at, as in the scanner's `ANALYSIS_LONG_SIDE`.
+    static let analysisLongSide = 480
+
+    /// The frame made small enough for the tracker before it crosses into the Rust core, which would otherwise copy the whole
+    /// frame several times (12 MP is 48 MB); nil when it is not a BGRA frame. The camera's buffer is not kept.
+    static func small(_ pixelBuffer: CVPixelBuffer) -> Frame? {
         guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else { return nil }
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
-        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        return Frame(bytes: Data(bytes: base, count: bytesPerRow * height), width: UInt32(width), height: UInt32(height),
-                     rowStride: UInt32(bytesPerRow))
+        let step = max((max(width, height) + analysisLongSide - 1) / analysisLongSide, 1)
+        let outWidth = max(width / step, 1)
+        let outHeight = max(height / step, 1)
+        var source = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: base), height: vImagePixelCount(height),
+                                   width: vImagePixelCount(width), rowBytes: CVPixelBufferGetBytesPerRow(pixelBuffer))
+        var bytes = Data(count: outWidth * outHeight * 4)
+        let status = bytes.withUnsafeMutableBytes { raw -> vImage_Error in
+            var target = vImage_Buffer(data: raw.baseAddress, height: vImagePixelCount(outHeight),
+                                       width: vImagePixelCount(outWidth), rowBytes: outWidth * 4)
+            return vImageScale_ARGB8888(&source, &target, nil, vImage_Flags(kvImageNoFlags))
+        }
+        guard status == kvImageNoError else { return nil }
+        return Frame(bytes: bytes, width: UInt32(outWidth), height: UInt32(outHeight), rowStride: UInt32(outWidth * 4))
     }
 }
 #endif
