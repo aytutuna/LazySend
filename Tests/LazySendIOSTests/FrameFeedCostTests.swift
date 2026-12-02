@@ -71,5 +71,50 @@ final class FrameFeedCostTests: XCTestCase {
             XCTAssertEqual(made.bytes.count, Int(made.rowStride * made.height))
         }
     }
+
+    /// A BGRA frame whose blue is the column times 10, green the row times 10 and red 7, rows padded by `pad` bytes.
+    private func padded(_ width: Int, _ height: Int, pad: Int) -> (bytes: [UInt8], bytesPerRow: Int) {
+        let bytesPerRow = width * 4 + pad
+        var bytes = [UInt8](repeating: 99, count: bytesPerRow * height)
+        for y in 0..<height {
+            for x in 0..<width {
+                let o = y * bytesPerRow + x * 4
+                bytes[o] = UInt8((x * 10) % 256)
+                bytes[o + 1] = UInt8((y * 10) % 256)
+                bytes[o + 2] = 7
+                bytes[o + 3] = 255
+            }
+        }
+        return (bytes, bytesPerRow)
+    }
+
+    // The vectors of frame::downscaled in lazy-scan: an 8 x 8 frame asked for 4 on the long side steps by 2, and each pixel is the
+    // rounded mean of the block's pixels at 0 and 1 of each axis.
+    func testAFrameIsMadeSmallByTheMeanOfFourPixelsABlockAndPaddingIsIgnored() throws {
+        let frame = padded(8, 8, pad: 8)
+        let made = try frame.bytes.withUnsafeBytes { raw in
+            try XCTUnwrap(ScanFrameFeed.small(bgra: raw.baseAddress!, width: 8, height: 8, bytesPerRow: frame.bytesPerRow, maxLongSide: 4))
+        }
+        XCTAssertEqual([made.width, made.height, made.rowStride], [4, 4, 16])
+        func pixel(_ x: Int, _ y: Int) -> [UInt8] { Array(made.bytes[(y * 4 + x) * 4..<(y * 4 + x) * 4 + 4]) }
+        XCTAssertEqual(pixel(0, 0), [5, 5, 7, 255])
+        XCTAssertEqual(pixel(1, 0), [25, 5, 7, 255])
+        XCTAssertEqual(pixel(0, 1), [5, 25, 7, 255])
+        XCTAssertEqual(pixel(3, 3), [65, 65, 7, 255])
+        // a frame that is not too big is kept as it is, its padding left out
+        let same = try frame.bytes.withUnsafeBytes { raw in
+            try XCTUnwrap(ScanFrameFeed.small(bgra: raw.baseAddress!, width: 8, height: 8, bytesPerRow: frame.bytesPerRow))
+        }
+        XCTAssertEqual([same.width, same.height], [8, 8])
+        XCTAssertEqual(Array(same.bytes[(3 * 8 + 5) * 4..<(3 * 8 + 5) * 4 + 4]), [50, 30, 7, 255])
+    }
+
+    func testFramesWhoseSizesDoNotAddUpGiveNothing() {
+        let frame = padded(8, 8, pad: 0)
+        frame.bytes.withUnsafeBytes { raw in
+            XCTAssertNil(ScanFrameFeed.small(bgra: raw.baseAddress!, width: 8, height: 8, bytesPerRow: 16))
+            XCTAssertNil(ScanFrameFeed.small(bgra: raw.baseAddress!, width: 0, height: 8, bytesPerRow: 32))
+        }
+    }
 }
 #endif

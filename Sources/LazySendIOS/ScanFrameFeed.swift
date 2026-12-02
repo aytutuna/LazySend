@@ -1,5 +1,4 @@
 #if os(iOS)
-import Accelerate
 import AVFoundation
 import LazySendScan
 import os
@@ -96,21 +95,47 @@ final class ScanFrameFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
-        let width = CVPixelBufferGetWidth(pixelBuffer)
-        let height = CVPixelBufferGetHeight(pixelBuffer)
-        let step = max((max(width, height) + analysisLongSide - 1) / analysisLongSide, 1)
+        return small(bgra: UnsafeRawPointer(base), width: CVPixelBufferGetWidth(pixelBuffer),
+                     height: CVPixelBufferGetHeight(pixelBuffer), bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer))
+    }
+
+    /// A BGRA frame (rows `bytesPerRow` bytes apart, which may be more than a row needs) split into blocks of `step` x `step` pixels,
+    /// `step` the smallest whole number that brings the long side to at most `maxLongSide`; each block gives one pixel, the mean of
+    /// four of its pixels (at a quarter and three quarters of the block each way, rounded), exactly as the scanner's own downscaling
+    /// does (`frame::downscaled` in lazy-scan), so the work is bounded by the small frame's size, not the camera's. The sharpness
+    /// and brightness gates and the model were tuned on this result. Nil when the sizes do not add up.
+    static func small(bgra: UnsafeRawPointer, width: Int, height: Int, bytesPerRow: Int, maxLongSide: Int = analysisLongSide) -> Frame? {
+        guard width > 0, height > 0, maxLongSide > 0, bytesPerRow >= width * 4 else { return nil }
+        let step = max((max(width, height) + maxLongSide - 1) / maxLongSide, 1)
         let outWidth = max(width / step, 1)
         let outHeight = max(height / step, 1)
-        var source = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: base), height: vImagePixelCount(height),
-                                   width: vImagePixelCount(width), rowBytes: CVPixelBufferGetBytesPerRow(pixelBuffer))
+        let near = step / 4
+        let far = 3 * step / 4
+        let source = base(bgra)
         var bytes = Data(count: outWidth * outHeight * 4)
-        let status = bytes.withUnsafeMutableBytes { raw -> vImage_Error in
-            var target = vImage_Buffer(data: raw.baseAddress, height: vImagePixelCount(outHeight),
-                                       width: vImagePixelCount(outWidth), rowBytes: outWidth * 4)
-            return vImageScale_ARGB8888(&source, &target, nil, vImage_Flags(kvImageNoFlags))
+        bytes.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
+            let out = raw.bindMemory(to: UInt8.self)
+            for oy in 0..<outHeight {
+                let y0 = min(oy * step + near, height - 1) * bytesPerRow
+                let y1 = min(oy * step + far, height - 1) * bytesPerRow
+                for ox in 0..<outWidth {
+                    let x0 = min(ox * step + near, width - 1) * 4
+                    let x1 = min(ox * step + far, width - 1) * 4
+                    let o = (oy * outWidth + ox) * 4
+                    for channel in 0..<3 {
+                        let sum = Int(source[y0 + x0 + channel]) + Int(source[y0 + x1 + channel])
+                            + Int(source[y1 + x0 + channel]) + Int(source[y1 + x1 + channel])
+                        out[o + channel] = UInt8((sum + 2) / 4)
+                    }
+                    out[o + 3] = 255
+                }
+            }
         }
-        guard status == kvImageNoError else { return nil }
         return Frame(bytes: bytes, width: UInt32(outWidth), height: UInt32(outHeight), rowStride: UInt32(outWidth * 4))
+    }
+
+    private static func base(_ pointer: UnsafeRawPointer) -> UnsafePointer<UInt8> {
+        pointer.assumingMemoryBound(to: UInt8.self)
     }
 }
 #endif
