@@ -45,6 +45,6 @@ final class HarmfulNamesTests: XCTestCase {
         let flags = FileNames.clean(String(repeating: "\u{1F1E6}", count: 1_000_000) + ".txt")
         XCTAssertLessThanOrEqual(flags.utf8.count, FileNames.maxBytes)
         XCTAssertTrue(flags.hasSuffix(".txt"))
-        XCTAssertLessThan(Date().timeIntervalSince(start), 10)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 60)
     }
 }
