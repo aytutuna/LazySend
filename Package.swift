@@ -34,10 +34,10 @@ let package = Package(
         ),
         // The Rust scanner core, in the same static library as the link core (one library, since two Rust static libraries in one app
         // collide on the standard library's symbols). The iPhone slices link the ONNX Runtime that
-        // Vendor/onnxruntime brings (LazySendScanModel below); the Mac slice loads the library by path.
+        // Vendor/onnxruntime brings, so whatever links these bindings gets it; the Mac slice loads the library by path.
         .target(
             name: "LazyScanFfi",
-            dependencies: ["lazy_link_ffiFFI"],
+            dependencies: ["lazy_link_ffiFFI", .product(name: "onnxruntime", package: "onnxruntime", condition: .when(platforms: [.iOS]))],
             path: ".scratch/rust-link-apple/SwiftScan",
             linkerSettings: [.linkedLibrary("c++"), .linkedFramework("CoreML", .when(platforms: [.iOS]))]
         ),
@@ -45,7 +45,7 @@ let package = Package(
         .target(name: "LazySendScan", dependencies: ["LazyScanFfi"], path: "Sources/LazySendScan"),
         .target(
             name: "LazySendScanModel",
-            dependencies: ["LazySendScan", .product(name: "onnxruntime", package: "onnxruntime", condition: .when(platforms: [.iOS]))],
+            dependencies: ["LazySendScan"],
             path: "Sources/LazySendScanModel",
             // The model (scripts/fetch_docaligner.sh); the folder holds only the licences until it is fetched.
             resources: [.copy("Models")]
