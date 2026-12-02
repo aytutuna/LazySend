@@ -78,6 +78,7 @@ ios() {
   trap 'xcrun simctl shutdown "${udid:-}" || true' EXIT
   kit_build
   bash scripts/fetch_docaligner.sh
+  rm -rf "$root/.scratch/ios-tests.xcresult"
   TEST_RUNNER_LAZYSEND_REQUIRE_CORNER_MODEL=1 xcodebuild test \
     -scheme LazySend-Package \
     -only-testing:LazySendIOSTests \
