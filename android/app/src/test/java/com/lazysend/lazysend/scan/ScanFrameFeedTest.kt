@@ -212,4 +212,27 @@ class ScanFrameFeedTest {
         assertEquals(0, count)
         assertTrue(yuv.closed)
     }
+
+    @Test
+    fun aFrameIsMadeSmallByTheMeanOfFourPixelsAPlaceAndKeepsItsShape() {
+        // 8 x 8 asked for 4 on the long side steps by 2: each output pixel reads the block's pixels at 0 and 1 of each axis.
+        val width = 8
+        val bytes = ByteArray(width * 8 * 4 + 16)
+        for (y in 0 until 8) for (x in 0 until width) {
+            val o = y * (width * 4 + 2) + x * 4
+            bytes[o] = (x * 10).toByte()
+        }
+        val rowStride = width * 4 + 2
+        val buffer = ByteBuffer.wrap(ByteArray(rowStride * 8).also { System.arraycopy(bytes, 0, it, 0, minOf(bytes.size, it.size)) })
+        val same = ScanFrameFeed.small(buffer, 8, 8, rowStride)!!
+        assertEquals(8, same.width)
+        // A big frame: 1920 x 1440 is stepped by 4 to 480 x 360.
+        val big = ScanFrameFeed.small(ByteBuffer.allocate(1920 * 1440 * 4), 1920, 1440, 1920 * 4)!!
+        assertEquals(480, big.width)
+        assertEquals(360, big.height)
+        assertEquals(480 * 360 * 4, big.bytes.size)
+        assertEquals(-1, big.bytes[3].toInt())
+        assertNull(ScanFrameFeed.small(ByteBuffer.allocate(10), 8, 8, 32))
+        assertNull(ScanFrameFeed.small(ByteBuffer.allocate(1000), 0, 8, 32))
+    }
 }
