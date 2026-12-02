@@ -1,5 +1,5 @@
 <#
-Stops a local package build unless the checkout is clean at a commit on main whose ci.yml run passed.
+Stops a local package build unless the checkout is clean at a commit on main whose ci.yml run and Mac tests (the mac/test status) passed.
 Returns the commit's sha.
 
   powershell scripts/require_green_main.ps1 [-Repo owner/name]
@@ -22,5 +22,7 @@ if (-not $runs) { throw "Refusing to build: ci.yml has not run for $short." }
 if ($runs[0].status -ne 'completed' -or $runs[0].conclusion -ne 'success') {
     throw "Refusing to build: the ci.yml run for $short is not green ($($runs[0].status) $($runs[0].conclusion))."
 }
-Write-Host "$short is on main and its ci.yml run is green."
+$mac = @((gh api "repos/$Repo/commits/$sha/status" | ConvertFrom-Json).statuses | Where-Object { $_.context -eq 'mac/test' })
+if (-not $mac -or $mac[0].state -ne 'success') { throw "Refusing to build: the Mac tests (mac/test) are not green for $short." }
+Write-Host "$short is on main, its ci.yml run and the Mac tests are green."
 $sha
