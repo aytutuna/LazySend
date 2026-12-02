@@ -29,13 +29,16 @@ rustup target add $targets
 rm -rf "$out"
 mkdir -p "$out/lib/ios" "$out/lib/sim" "$out/lib/macos" "$out/headers" "$out/Swift" "$out/SwiftScan"
 # The iOS slices of the scanner are built against the ONNX Runtime xcframework of the Microsoft.ML.OnnxRuntime package, which
-# LazyKit's fetch script checks against its pinned digest; the app links the same runtime from Vendor/onnxruntime.
-bash "$kit/rust/lazy-scan-model/scripts/fetch.sh" "$out/ort" ios
+# LazyKit's fetch script checks against its pinned digest; the app links the same runtime from Vendor/onnxruntime. It is kept
+# beside the build folder, which is cleared at every build, so the download is made once.
+ort="$root/.scratch/ort-ios"
+bash "$kit/rust/lazy-scan-model/scripts/fetch.sh" "$ort" ios
 cd "$kit/rust"
 for target in $targets; do
   case "$target" in
     aarch64-apple-ios | aarch64-apple-ios-sim)
-      ORT_IOS_XCFWK_LOCATION="$out/ort/ios/onnxruntime.xcframework"         cargo build --locked --release -p lazy-apple-ffi --no-default-features --features ort-linked --target "$target" ;;
+      ORT_IOS_XCFWK_LOCATION="$ort/ios/onnxruntime.xcframework" \
+        cargo build --locked --release -p lazy-apple-ffi --no-default-features --features ort-linked --target "$target" ;;
     *)
       cargo build --locked --release -p lazy-apple-ffi --target "$target" ;;
   esac
@@ -49,12 +52,15 @@ cargo run --locked -q -p uniffi-bindgen -- generate --library "$release/aarch64-
 # one module map for both of the library's modules
 cp "$out/gen/lazy_link_ffiFFI.h" "$out/gen/lazy_scan_ffiFFI.h" "$out/headers/"
 cat "$out/gen/lazy_link_ffiFFI.modulemap" > "$out/headers/module.modulemap"
-printf '
-' >> "$out/headers/module.modulemap"
+echo >> "$out/headers/module.modulemap"
 cat "$out/gen/lazy_scan_ffiFFI.modulemap" >> "$out/headers/module.modulemap"
 cp "$out/gen/lazy_link_ffi.swift" "$out/Swift/"
 cp "$out/gen/lazy_scan_ffi.swift" "$out/SwiftScan/"
-xcodebuild -create-xcframework   -library "$out/lib/ios/liblazy_apple_ffi.a" -headers "$out/headers"   -library "$out/lib/sim/liblazy_apple_ffi.a" -headers "$out/headers"   -library "$out/lib/macos/liblazy_apple_ffi.a" -headers "$out/headers"   -output "$out/LazyLinkFfi.xcframework"
+xcodebuild -create-xcframework \
+  -library "$out/lib/ios/liblazy_apple_ffi.a" -headers "$out/headers" \
+  -library "$out/lib/sim/liblazy_apple_ffi.a" -headers "$out/headers" \
+  -library "$out/lib/macos/liblazy_apple_ffi.a" -headers "$out/headers" \
+  -output "$out/LazyLinkFfi.xcframework"
 # The notices of the crates go into the apps as a resource of the bindings target.
 cp "$kit/THIRD-PARTY-NOTICES.txt" "$out/Swift/RUST-THIRD-PARTY-NOTICES.txt"
 for lib in ios sim macos; do ls -l "$out/lib/$lib/liblazy_apple_ffi.a" | awk '{print $9, $5}'; done
