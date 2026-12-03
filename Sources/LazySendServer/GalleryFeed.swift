@@ -77,9 +77,11 @@ public final class GalleryFeed {
         let sent = GalleryIndex(directory: indexDirectory)
         self.sent = sent
         runs = JsonFile.load(Saved.self, from: stateURL)?.runs ?? [:]
-        // Recorded where the acknowledgement arrives, so an item the guest has is never queued again.
+        // Recorded where the acknowledgement arrives, so an item the guest has is never queued again. The copy goes here
+        // too: a top-up that runs before the task below would otherwise finish the feed with the copy still staged.
         outbox.onAcknowledged = { [weak self] item in
             if let id = item.sourceId, GalleryIndex.isValidSourceId(id) { sent.add(item.deviceId, id) }
+            GalleryFeed.discardCopy(of: item, in: outgoing)
             Task { @MainActor in self?.acknowledged(item) }
         }
     }
@@ -156,7 +158,6 @@ public final class GalleryFeed {
     }
 
     private func acknowledged(_ item: OutboxItem) {
-        discardCopy(of: item)
         onChange?()
         if runs[item.deviceId]?.done == false { Task { await fill(item.deviceId) } }
     }
@@ -304,6 +305,10 @@ public final class GalleryFeed {
     }
 
     private func discardCopy(of item: OutboxItem) {
+        Self.discardCopy(of: item, in: outgoing)
+    }
+
+    nonisolated private static func discardCopy(of item: OutboxItem, in outgoing: URL) {
         guard let path = item.path else { return }
         let folder = URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent
         try? FileManager.default.removeItem(at: outgoing.appendingPathComponent(folder, isDirectory: true))
